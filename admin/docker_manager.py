@@ -443,6 +443,7 @@ server {{
             "PIXELFLUX_WAYLAND": "false",
             "SELKIES_WM": "false",
             "SELKIES_WM_MAXIMIZE": "false",
+            "SELKIES_FRAMERATE": "30,8-30",
         }
         # Если пароль задан — включаем встроенную авторизацию KasmVNC;
         # если пароль пустой — беспарольный вход прямо по ссылке.
