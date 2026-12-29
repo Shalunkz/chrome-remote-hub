@@ -385,6 +385,14 @@ server {{
         if not user.get("external_enabled"):
             volumes[host_shared_path] = {"bind": "/config/SharedKeys", "mode": "rw"}
 
+        create_kwargs: Dict[str, Any] = {}
+        if target_network == Config.DOCKER_EXT_NETWORK:
+            # Внешние контейнеры изолированы от ЛВС (10.0.0.0/8), поэтому
+            # задаём только публичные DNS (исключаем 4-секундный таймаут на корпоративный DNS)
+            # и не передаём корпоративный search-домен хоста
+            create_kwargs["dns"] = ["8.8.8.8", "1.1.1.1"]
+            create_kwargs["dns_search"] = ["."]
+
         container = self.client.containers.create(
             image=Config.CHROME_IMAGE,
             name=cname,
@@ -401,6 +409,7 @@ server {{
                 "chrome_remote.managed": "true",
                 "chrome_remote.username": username,
             },
+            **create_kwargs,
         )
         if start:
             container.start()
