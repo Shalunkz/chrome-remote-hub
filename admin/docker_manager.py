@@ -827,6 +827,16 @@ server {{
                             f"printf '%s' '{escaped}' > /etc/opt/chrome/policies/managed/admin_blocklist.json",
                         ]
                     )
+                else:
+                    # Пробуждаем inotify внутри контейнера, т.к. правка bind-mount файла с хоста
+                    # не генерирует событие на директории /etc/opt/chrome/policies/managed внутри контейнера
+                    c.exec_run(
+                        [
+                            "sh",
+                            "-c",
+                            "touch /etc/opt/chrome/policies/managed/.reload && rm -f /etc/opt/chrome/policies/managed/.reload",
+                        ]
+                    )
         except NotFound:
             pass
         except Exception as exc:
