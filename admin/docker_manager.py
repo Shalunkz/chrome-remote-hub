@@ -1015,12 +1015,13 @@ server {{
                             "MAIN_PIDS=$(ps -eo pid,args | grep -E '(/usr/bin/google-chrome|/opt/google/chrome/chrome)( |$)' "
                             "| grep -v -- '--type=' | grep -v crashpad | grep -v wrapped-chrome | grep -v grep | awk '{print $1}'); "
                             "if [ -n \"$MAIN_PIDS\" ]; then kill -TERM $MAIN_PIDS 2>/dev/null || true; fi; "
-                            "for i in 1 2 3 4 5 6 7 8 9 10; do "
+                            "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do "
                             "  ALIVE=$(ps -eo pid,args | grep -E '(/usr/bin/google-chrome|/opt/google/chrome/chrome)( |$)' "
-                            "  | grep -v -- '--type=' | grep -v crashpad | grep -v wrapped-chrome | grep -v grep | awk '{print $1}'); "
+                            "  | grep -v crashpad | grep -v wrapped-chrome | grep -v grep | awk '{print $1}'); "
                             "  [ -z \"$ALIVE\" ] && break; "
                             "  sleep 0.5; "
-                            "done",
+                            "done; "
+                            "sleep 0.5",
                         ]
                     )
                     watchdog_paused = True
