@@ -7,9 +7,9 @@ import socket
 import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 import docker
@@ -743,3 +743,43 @@ server {{
                     os.unlink(tmp_path)
                 except OSError:
                     pass
+
+    _NGINX_LOGIN_RE = re.compile(
+        r'^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"[A-Z]+\s+/([A-Za-z0-9._-]+)/(?:|api/websockets|websockify|selkies-core\.js)\S*\s+HTTP/[^"]+"\s+(200|101)\b'
+    )
+
+    def collect_nginx_last_logins(
+        self, known_usernames: Set[str], since_ts: Optional[int] = None
+    ) -> Dict[str, Tuple[str, str]]:
+        """Парсит access-логи chrome-remote-nginx и возвращает {username: (iso_utc, ip)}
+        для последнего успешного входа каждого пользователя."""
+        result: Dict[str, Tuple[str, str]] = {}
+        if not known_usernames:
+            return result
+        try:
+            nginx = self.client.containers.get(Config.NGINX_CONTAINER_NAME)
+            if since_ts is not None:
+                raw = nginx.logs(stdout=True, stderr=False, since=max(0, int(since_ts) - 2))
+            else:
+                raw = nginx.logs(stdout=True, stderr=False, tail=30000)
+        except Exception as exc:
+            logger.debug("Nginx logs read skipped: %s", exc)
+            return result
+
+        text = raw.decode("utf-8", errors="ignore") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        for line in text.splitlines():
+            m = self._NGINX_LOGIN_RE.match(line)
+            if not m:
+                continue
+            ip, raw_ts, uname, _code = m.groups()
+            if uname not in known_usernames:
+                continue
+            try:
+                dt = datetime.strptime(raw_ts, "%d/%b/%Y:%H:%M:%S %z").astimezone(timezone.utc)
+                iso = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            except Exception:
+                continue
+            prev = result.get(uname)
+            if not prev or iso > prev[0]:
+                result[uname] = (iso, ip)
+        return result

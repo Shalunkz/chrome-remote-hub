@@ -105,8 +105,39 @@
         });
 
         if (filtered.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">Пользователей пока нет. Нажмите «+ Добавить пользователя» или «⚡ Создать пачкой».</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">Пользователей пока нет. Нажмите «+ Добавить пользователя» или «⚡ Создать пачкой».</td></tr>';
             return;
+        }
+
+        function formatLastLogin(isoStr, ipStr) {
+            if (!isoStr) {
+                return '<span class="muted-text" title="Пользователь ещё не входил">—</span>';
+            }
+            var d = new Date(isoStr);
+            if (isNaN(d.getTime())) {
+                return '<span class="muted-text">' + escapeHtml(isoStr) + "</span>";
+            }
+            function pad2(n) { return n < 10 ? "0" + n : "" + n; }
+            var datePart = pad2(d.getDate()) + "." + pad2(d.getMonth() + 1) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+            var fullDate = pad2(d.getDate()) + "." + pad2(d.getMonth() + 1) + "." + d.getFullYear() + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+            var diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+            var ago = "";
+            if (diffSec < 90) {
+                ago = "только что";
+            } else if (diffSec < 3600) {
+                ago = Math.floor(diffSec / 60) + " мин назад";
+            } else if (diffSec < 86400) {
+                ago = Math.floor(diffSec / 3600) + " ч назад";
+            } else {
+                ago = Math.floor(diffSec / 86400) + " дн. назад";
+            }
+            var tip = "Последний вход: " + fullDate + (ipStr ? " (IP: " + ipStr + ")" : "");
+            return (
+                '<div class="last-login-cell" title="' + escapeHtml(tip) + '">' +
+                    '<div style="font-size:12.5px;font-weight:500;white-space:nowrap;">' + escapeHtml(datePart) + "</div>" +
+                    '<div style="font-size:11px;color:#94a3b8;white-space:nowrap;">' + escapeHtml(ago) + "</div>" +
+                "</div>"
+            );
         }
 
         function meterFillClass(pct) {
@@ -169,6 +200,7 @@
                         extSwitchHtml +
                     "</td>" +
                     "<td>" + statusBadge(u.status, u.username) + "</td>" +
+                    "<td>" + formatLastLogin(u.last_login_at, u.last_login_ip) + "</td>" +
                     "<td>" + ramCell + "</td>" +
                     "<td>" + cpuCell + "</td>" +
                     "<td>" + escapeHtml(u.mem_limit) + " / " + escapeHtml(u.cpus) + " CPU</td>" +

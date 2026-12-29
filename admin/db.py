@@ -3,7 +3,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -123,6 +123,14 @@ def init_db() -> None:
                 conn.execute(
                     "ALTER TABLE users ADD COLUMN cf_record_id TEXT NOT NULL DEFAULT ''"
                 )
+            if "last_login_at" not in u_cols:
+                conn.execute(
+                    "ALTER TABLE users ADD COLUMN last_login_at TEXT NOT NULL DEFAULT ''"
+                )
+            if "last_login_ip" not in u_cols:
+                conn.execute(
+                    "ALTER TABLE users ADD COLUMN last_login_ip TEXT NOT NULL DEFAULT ''"
+                )
             # Создаём главного администратора из .env, если таблица учёток ещё пуста
             cnt = conn.execute("SELECT COUNT(*) AS c FROM admin_accounts").fetchone()["c"]
             if cnt == 0:
@@ -214,6 +222,30 @@ def update_user_blocked_urls(username: str, urls: List[str]) -> List[str]:
             )
             conn.commit()
             return cleaned
+        finally:
+            conn.close()
+
+
+def bulk_update_last_logins(updates: Dict[str, Tuple[str, str]]) -> None:
+    """Обновляет last_login_at и last_login_ip для пользователей только если новое время свежее."""
+    if not updates:
+        return
+    with _db_lock:
+        conn = get_conn()
+        try:
+            for uname, (iso_ts, ip) in updates.items():
+                if not iso_ts:
+                    continue
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET last_login_at = ?, last_login_ip = ?
+                    WHERE username = ?
+                      AND (last_login_at = '' OR last_login_at < ?)
+                    """,
+                    (iso_ts, ip or "", uname, iso_ts),
+                )
+            conn.commit()
         finally:
             conn.close()
 

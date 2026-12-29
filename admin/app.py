@@ -854,7 +854,7 @@ def api_export_csv() -> Response:
     output = io.StringIO()
     output.write("\ufeff")  # BOM для корректного открытия русского текста в Excel
     writer = csv.writer(output, delimiter=";")
-    writer.writerow(["Логин", "ФИО / Комментарий", "Ссылка", "Пароль", "RAM", "CPU"])
+    writer.writerow(["Логин", "ФИО / Комментарий", "Ссылка", "Пароль", "RAM", "CPU", "Последний вход"])
     for u in users:
         writer.writerow(
             [
@@ -864,6 +864,7 @@ def api_export_csv() -> Response:
                 u["password"] or "(без пароля)",
                 u["mem_limit"],
                 u["cpus"],
+                u.get("last_login_at") or "",
             ]
         )
     return Response(
@@ -1319,6 +1320,23 @@ def user_web_downloads_delete(username: str) -> Any:
     return redirect(f"/{username}/downloads/")
 
 
+_last_nginx_log_poll_ts: Optional[int] = None
+
+
+def _sync_last_logins_from_nginx() -> None:
+    global _last_nginx_log_poll_ts
+    try:
+        users = db.list_users()
+        known = {u["username"] for u in users}
+        now_ts = int(time.time())
+        updates = dm.collect_nginx_last_logins(known, since_ts=_last_nginx_log_poll_ts)
+        _last_nginx_log_poll_ts = now_ts
+        if updates:
+            db.bulk_update_last_logins(updates)
+    except Exception as exc:
+        logger.debug("Sync last logins skipped: %s", exc)
+
+
 # ---------- Фоновый планировщик авто-остановки, проверки и автообновления ----------
 
 def _scheduler_worker() -> None:
@@ -1327,6 +1345,7 @@ def _scheduler_worker() -> None:
     last_check_ts = 0.0
     while True:
         try:
+            _sync_last_logins_from_nginx()
             settings = db.get_settings()
             now = datetime.now()
             today = now.strftime("%Y-%m-%d")
@@ -1386,6 +1405,7 @@ def bootstrap() -> None:
         dm.sync_all_nginx_routes(users)
         global_blocked = db.parse_blocked_urls(db.get_settings().get("blocked_urls", ""))
         dm.sync_all_chrome_policies(users, global_blocked, db.parse_blocked_urls)
+        _sync_last_logins_from_nginx()
     except Exception as exc:
         logger.warning("Initial sync skipped: %s", exc)
     t = threading.Thread(target=_scheduler_worker, daemon=True)
