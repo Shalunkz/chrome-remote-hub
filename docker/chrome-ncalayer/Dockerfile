@@ -7,6 +7,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=Asia/Almaty
 ENV LC_ALL=ru_RU.UTF-8
 ENV LANG=ru_RU.UTF-8
+ENV LANGUAGE=ru_RU.UTF-8
 
 # Установка зависимостей: Java (для NCALayer), NSS tools (certutil для Chrome),
 # русские шрифты, лёгкий файловый менеджер для работы с .p12 и загрузками.

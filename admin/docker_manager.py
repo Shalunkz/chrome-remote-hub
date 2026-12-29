@@ -432,6 +432,8 @@ server {{
             "PGID": "1000",
             "TZ": Config.DEFAULT_TZ,
             "LC_ALL": "ru_RU.UTF-8",
+            "LANG": "ru_RU.UTF-8",
+            "LANGUAGE": "ru_RU.UTF-8",
             "SUBFOLDER": f"/{username}/",
             "TITLE": f"{title} — Chrome + NCALayer",
             "CHROME_CLI": ("--force-device-scale-factor=1 " + (user.get("start_url") or "").strip()).strip(),

@@ -65,9 +65,12 @@ if [ -z "${WAYLAND_DISPLAY:-}" ]; then
 fi
 export GDK_SCALE=1
 export GDK_DPI_SCALE=1
+export LC_ALL=ru_RU.UTF-8
+export LANG=ru_RU.UTF-8
+export LANGUAGE=ru_RU.UTF-8
 /usr/local/bin/start-ncalayer.sh &
 /usr/local/bin/chrome-watchdog.sh &
-wrapped-chrome --force-device-scale-factor=1 --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI} &
+wrapped-chrome --lang=ru --force-device-scale-factor=1 --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI} &
 EOF
     chmod +x "$file"
 }
