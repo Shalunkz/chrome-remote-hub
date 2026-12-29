@@ -322,6 +322,8 @@ def dashboard() -> Any:
 @bp.route("/api/overview", methods=["GET"])
 @login_required
 def api_overview() -> Any:
+    if _last_nginx_log_poll_ts is None or (time.time() - _last_nginx_log_poll_ts) >= 5:
+        _sync_last_logins_from_nginx()
     users = db.list_users()
     # Мгновенный статус контейнеров (~15 мс) + фоново кэшированные RAM/CPU stats (0 мс)
     runtime_map = dm.get_containers_runtime_map(include_stats=False)

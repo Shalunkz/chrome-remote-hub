@@ -745,7 +745,7 @@ server {{
                     pass
 
     _NGINX_LOGIN_RE = re.compile(
-        r'^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"[A-Z]+\s+/([A-Za-z0-9._-]+)/(?:|api/websockets|websockify|selkies-core\.js)\S*\s+HTTP/[^"]+"\s+(200|101)\b'
+        r'^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"[A-Z]+\s+/([A-Za-z0-9._-]+)/(?:|api/websockets|api/status|websockify|selkies-core\.js)\S*\s+HTTP/[^"]+"\s+(101|200|304)\b'
     )
 
     def collect_nginx_last_logins(
