@@ -4,6 +4,12 @@
 set -u
 
 export HOME="${HOME:-/config}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/config/.XDG}"
+export PULSE_SERVER="${PULSE_SERVER:-unix:/config/.XDG/pulse/native}"
+export PULSE_RUNTIME_PATH="${PULSE_RUNTIME_PATH:-/config/.XDG/pulse}"
+if [ -f /config/.XDG/selkies-alsa.conf ]; then
+    export ALSA_CONFIG_PATH="/config/.XDG/selkies-alsa.conf"
+fi
 export LC_ALL="ru_RU.UTF-8"
 export LANG="ru_RU.UTF-8"
 export LANGUAGE="ru_RU.UTF-8"
