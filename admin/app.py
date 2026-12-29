@@ -1521,7 +1521,7 @@ def api_user_device_lock(username: str) -> Any:
     user = db.get_user(username)
     if not user:
         return jsonify({"error": "Пользователь не найден"}), 404
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(force=True, silent=True) or {}
     enabled = bool(data.get("enabled"))
     updated = db.set_user_device_lock(username, enabled)
     return jsonify({"ok": True, "user": updated})
@@ -1543,7 +1543,7 @@ def api_user_device_bind(username: str) -> Any:
     user = db.get_user(username)
     if not user:
         return jsonify({"error": "Пользователь не найден"}), 404
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(force=True, silent=True) or {}
     dev_id = str(data.get("device_id") or "").strip()
     if not dev_id:
         return jsonify({"error": "Не указан код устройства"}), 400

@@ -1706,6 +1706,7 @@
             try {
                 await apiFetch("/admin/api/users/" + encodeURIComponent(uname) + "/device-lock", {
                     method: "POST",
+                    headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ enabled: enabled }),
                 });
                 toast(enabled
@@ -1748,6 +1749,7 @@
                 try {
                     await apiFetch("/admin/api/users/" + encodeURIComponent(bUser) + "/device-bind", {
                         method: "POST",
+                        headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({
                             device_id: bDevId,
                             device_info: bDevInfo,
