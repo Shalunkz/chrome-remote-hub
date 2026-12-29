@@ -1542,6 +1542,26 @@ def internal_device_denied(username: str) -> Any:
     return resp
 
 
+def _kick_user_session_async(user: Dict[str, Any]) -> None:
+    """Мягко перезапускает запущенный контейнер пользователя в фоне, чтобы мгновенно
+    разорвать старую WebSocket-сессию (с сохранением открытых вкладок Chrome) и
+    применить новую политику привязки устройства без ожидания закрытия вкладки."""
+    uname = user.get("username", "")
+    if not uname:
+        return
+
+    def _worker() -> None:
+        try:
+            runtime = dm.get_containers_runtime_map(include_stats=False).get(uname, {})
+            if runtime.get("status") == "running":
+                dm.restart_user(user)
+                logger.info("Soft-restarted %s to enforce device binding on active WebSocket", uname)
+        except Exception as exc:
+            logger.warning("Failed to soft-restart %s after device-lock change: %s", uname, exc)
+
+    threading.Thread(target=_worker, daemon=True, name=f"kick-dev-{uname}").start()
+
+
 @app.route("/admin/api/users/<username>/device-lock", methods=["POST"])
 @perm_required("edit_users")
 def api_user_device_lock(username: str) -> Any:
@@ -1551,6 +1571,8 @@ def api_user_device_lock(username: str) -> Any:
     data = request.get_json(force=True, silent=True) or {}
     enabled = bool(data.get("enabled"))
     updated = db.set_user_device_lock(username, enabled)
+    if enabled and updated:
+        _kick_user_session_async(updated)
     return jsonify({"ok": True, "user": updated})
 
 
@@ -1561,6 +1583,8 @@ def api_user_device_reset(username: str) -> Any:
     if not user:
         return jsonify({"error": "Пользователь не найден"}), 404
     updated = db.reset_user_device_binding(username)
+    if updated:
+        _kick_user_session_async(updated)
     return jsonify({"ok": True, "user": updated})
 
 
@@ -1583,6 +1607,8 @@ def api_user_device_bind(username: str) -> Any:
         mac=str(data.get("mac") or ""),
         enable_lock=True,
     )
+    if updated:
+        _kick_user_session_async(updated)
     return jsonify({"ok": True, "user": updated})
 
 
