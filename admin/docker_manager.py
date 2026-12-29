@@ -1055,12 +1055,18 @@ server {{
                 os.chmod(bm_path, 0o600)
             except OSError:
                 pass
-            bm_bak = default_dir / "Bookmarks.bak"
-            if bm_bak.exists():
-                try:
-                    bm_bak.unlink()
-                except OSError:
-                    pass
+            # Удаляем резервные и зашифрованные копии закладок Chrome 159+ (EncryptedBookmarks2),
+            # иначе при старте Chrome загрузит старый зашифрованный кэш и перезапишет Bookmarks!
+            for stale_pattern in (
+                "Bookmarks.bak",
+                "EncryptedBookmarks*",
+                "BookmarkMergedSurfaceOrdering*",
+            ):
+                for stale_file in default_dir.glob(stale_pattern):
+                    try:
+                        stale_file.unlink()
+                    except OSError:
+                        pass
         finally:
             if watchdog_paused and container_obj is not None:
                 try:
