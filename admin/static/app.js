@@ -223,8 +223,8 @@
                             '<span class="ext-toggle-slider"></span>' +
                             "<span>🔒 Устройство</span>" +
                         "</label>" +
-                        (isDevLockOn && boundId
-                            ? '<button type="button" class="btn btn-sm btn-ghost js-dev-reset" data-user="' + escapeHtml(u.username) + '" title="' + escapeHtml(boundTip) + ' — нажмите, чтобы сбросить привязку" style="padding:2px 6px;font-size:11px;">🔓 Сброс</button>'
+                        (boundId
+                            ? '<button type="button" class="btn btn-sm btn-danger-outline js-dev-reset" data-user="' + escapeHtml(u.username) + '" title="' + escapeHtml(boundTip) + ' — нажмите, чтобы отвязать устройство" style="padding:2px 8px;font-size:11px;">🔓 Отвязать</button>'
                             : ""
                         ) +
                     "</div>" +

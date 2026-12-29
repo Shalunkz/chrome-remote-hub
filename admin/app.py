@@ -371,6 +371,11 @@ def api_overview() -> Any:
         else:
             ext_acc_url = ""
             ext_dl_url = ""
+        ll_ip = (u.get("last_login_ip") or "").strip()
+        ll_cc = (u.get("last_login_country") or "").strip()
+        ll_cname = (u.get("last_login_country_name") or "").strip()
+        if ll_ip and not ll_cname:
+            ll_cc, ll_cname = geoip_helper.lookup_country(ll_ip, Config.DATA_DIR)
         enriched.append(
             {
                 **u,
@@ -383,7 +388,9 @@ def api_overview() -> Any:
                 "external_downloads_url": ext_dl_url,
                 "dl_smb_mac": f"smb://{smb_host}/dl_{u['username']}",
                 "dl_smb_win": f"\\\\{smb_host}\\dl_{u['username']}",
-                "last_login_country_flag": geoip_helper.country_flag(u.get("last_login_country", "")),
+                "last_login_country": ll_cc,
+                "last_login_country_name": ll_cname,
+                "last_login_country_flag": geoip_helper.country_flag(ll_cc),
                 "bound_device_country_flag": geoip_helper.country_flag(u.get("bound_device_country", "")),
             }
         )
