@@ -1,5 +1,6 @@
 import csv
 import fcntl
+import hashlib
 import hmac
 import io
 import logging
@@ -29,6 +30,7 @@ from flask import (
 from werkzeug.utils import secure_filename
 
 import db
+import geoip_helper
 from cloudflare_dns import CloudflareDNS
 from config import Config
 from docker_manager import DockerManager
@@ -381,6 +383,8 @@ def api_overview() -> Any:
                 "external_downloads_url": ext_dl_url,
                 "dl_smb_mac": f"smb://{smb_host}/dl_{u['username']}",
                 "dl_smb_win": f"\\\\{smb_host}\\dl_{u['username']}",
+                "last_login_country_flag": geoip_helper.country_flag(u.get("last_login_country", "")),
+                "bound_device_country_flag": geoip_helper.country_flag(u.get("bound_device_country", "")),
             }
         )
 
@@ -1320,6 +1324,248 @@ def user_web_downloads_delete(username: str) -> Any:
             except OSError:
                 pass
     return redirect(f"/{username}/downloads/")
+
+
+# ---------- Привязка устройства (Device Binding) + GeoIP + История подключений ----------
+
+_DEVICE_COOKIE_NAME = "crh_dev"
+
+
+def _sign_device_id(device_id: str) -> str:
+    mac = hmac.new(
+        Config.SECRET_KEY.encode("utf-8"),
+        device_id.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:16]
+    return f"{device_id}.{mac}"
+
+
+def _extract_valid_device_id() -> str:
+    raw = (request.cookies.get(_DEVICE_COOKIE_NAME) or "").strip()
+    if "." not in raw:
+        return ""
+    dev_id, sig = raw.split(".", 1)
+    if not dev_id.startswith("dev-") or len(dev_id) < 10:
+        return ""
+    expected = hmac.new(
+        Config.SECRET_KEY.encode("utf-8"),
+        dev_id.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:16]
+    if hmac.compare_digest(sig, expected):
+        return dev_id
+    return ""
+
+
+def _build_device_cookie_header(device_id: str) -> str:
+    token = _sign_device_id(device_id)
+    return f"{_DEVICE_COOKIE_NAME}={token}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"
+
+
+def _client_ip_from_headers() -> str:
+    real_ip = (request.headers.get("X-Real-IP") or "").strip()
+    if real_ip:
+        return real_ip
+    xff = (request.headers.get("X-Forwarded-For") or "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    return (request.remote_addr or "").strip()
+
+
+def _is_primary_browser_hit(orig_uri: str, upgrade: str) -> bool:
+    if (upgrade or "").lower() == "websocket":
+        return True
+    path = (orig_uri or "").split("?", 1)[0]
+    if path.endswith("/") or path.endswith("/api/status") or path.endswith("/selkies-core.js") or path.endswith("/api/websockets"):
+        return True
+    return False
+
+
+@app.route("/admin/internal/device-auth/<username>", methods=["GET", "POST", "HEAD", "OPTIONS"])
+def internal_device_auth(username: str) -> Any:
+    user = db.get_user(username)
+    if not user:
+        return Response("Not found", status=200)
+
+    ip = _client_ip_from_headers()
+    ua = request.headers.get("User-Agent", "")
+    orig_uri = request.headers.get("X-Original-URI", "")
+    upgrade = request.headers.get("X-Original-Upgrade", "")
+
+    dev_id = (request.headers.get("X-Device-Id") or "").strip() or _extract_valid_device_id()
+    need_cookie = False
+    if not dev_id:
+        dev_id = f"dev-{secrets.token_hex(6)}"
+        need_cookie = True
+
+    lock_on = bool(user.get("device_lock_enabled"))
+    bound_id = (user.get("bound_device_id") or "").strip()
+    is_primary = _is_primary_browser_hit(orig_uri, upgrade)
+
+    # Быстрый путь: привязка выключена и это вторичный ассет (.js/.css/.png)
+    if not lock_on and not is_primary:
+        resp = Response("", status=200)
+        if need_cookie:
+            resp.headers["Set-Cookie"] = _build_device_cookie_header(dev_id)
+        return resp
+
+    cc, cname = geoip_helper.lookup_country(ip, Config.DATA_DIR)
+    mac = geoip_helper.lookup_arp_mac(ip)
+    dev_info = geoip_helper.parse_user_agent(ua)
+
+    if lock_on:
+        if not bound_id:
+            # Автопривязка первого устройства (TOFU)
+            db.bind_user_device(
+                username,
+                device_id=dev_id,
+                device_info=dev_info,
+                ip=ip,
+                country=cc,
+                mac=mac,
+            )
+            db.record_connection_event(
+                username=username,
+                ip=ip,
+                country_code=cc,
+                country_name=cname,
+                mac=mac,
+                device_id=dev_id,
+                device_info=dev_info,
+                user_agent=ua,
+                status="bound",
+                reason="Первичная привязка устройства",
+            )
+            resp = Response("", status=200)
+            resp.headers["Set-Cookie"] = _build_device_cookie_header(dev_id)
+            return resp
+
+        if dev_id != bound_id:
+            if is_primary:
+                db.record_connection_event(
+                    username=username,
+                    ip=ip,
+                    country_code=cc,
+                    country_name=cname,
+                    mac=mac,
+                    device_id=dev_id,
+                    device_info=dev_info,
+                    user_agent=ua,
+                    status="denied",
+                    reason="Доступ с непривязанного устройства запрещён",
+                )
+            resp = Response("Device not allowed", status=403)
+            resp.headers["X-Device-Id"] = dev_id
+            if need_cookie:
+                resp.headers["Set-Cookie"] = _build_device_cookie_header(dev_id)
+            return resp
+
+    # Разрешённый вход
+    if is_primary:
+        db.record_connection_event(
+            username=username,
+            ip=ip,
+            country_code=cc,
+            country_name=cname,
+            mac=mac,
+            device_id=dev_id,
+            device_info=dev_info,
+            user_agent=ua,
+            status="allowed",
+            reason="",
+        )
+    resp = Response("", status=200)
+    if need_cookie:
+        resp.headers["Set-Cookie"] = _build_device_cookie_header(dev_id)
+    return resp
+
+
+@app.route("/admin/internal/device-denied/<username>", methods=["GET", "POST", "HEAD"])
+def internal_device_denied(username: str) -> Any:
+    ip = _client_ip_from_headers()
+    ua = request.headers.get("User-Agent", "")
+    dev_id = (request.headers.get("X-Device-Id") or "").strip() or _extract_valid_device_id()
+    need_cookie = False
+    if not dev_id:
+        dev_id = f"dev-{secrets.token_hex(6)}"
+        need_cookie = True
+    cc, cname = geoip_helper.lookup_country(ip, Config.DATA_DIR)
+    mac = geoip_helper.lookup_arp_mac(ip)
+    dev_info = geoip_helper.parse_user_agent(ua)
+    html = render_template(
+        "device_denied.html",
+        username=username,
+        device_id=dev_id,
+        device_info=dev_info,
+        client_ip=ip,
+        country_flag=geoip_helper.country_flag(cc),
+        country_name=cname or cc or "Неизвестно",
+        client_mac=mac,
+    )
+    resp = Response(html, status=403, mimetype="text/html; charset=utf-8")
+    if need_cookie:
+        resp.headers["Set-Cookie"] = _build_device_cookie_header(dev_id)
+    return resp
+
+
+@app.route("/admin/api/users/<username>/device-lock", methods=["POST"])
+@perm_required("edit_users")
+def api_user_device_lock(username: str) -> Any:
+    user = db.get_user(username)
+    if not user:
+        return jsonify({"error": "Пользователь не найден"}), 404
+    data = request.get_json(silent=True) or {}
+    enabled = bool(data.get("enabled"))
+    updated = db.set_user_device_lock(username, enabled)
+    return jsonify({"ok": True, "user": updated})
+
+
+@app.route("/admin/api/users/<username>/device-reset", methods=["POST"])
+@perm_required("edit_users")
+def api_user_device_reset(username: str) -> Any:
+    user = db.get_user(username)
+    if not user:
+        return jsonify({"error": "Пользователь не найден"}), 404
+    updated = db.reset_user_device_binding(username)
+    return jsonify({"ok": True, "user": updated})
+
+
+@app.route("/admin/api/users/<username>/device-bind", methods=["POST"])
+@perm_required("edit_users")
+def api_user_device_bind(username: str) -> Any:
+    user = db.get_user(username)
+    if not user:
+        return jsonify({"error": "Пользователь не найден"}), 404
+    data = request.get_json(silent=True) or {}
+    dev_id = str(data.get("device_id") or "").strip()
+    if not dev_id:
+        return jsonify({"error": "Не указан код устройства"}), 400
+    updated = db.bind_user_device(
+        username,
+        device_id=dev_id,
+        device_info=str(data.get("device_info") or ""),
+        ip=str(data.get("ip") or ""),
+        country=str(data.get("country_code") or ""),
+        mac=str(data.get("mac") or ""),
+        enable_lock=True,
+    )
+    return jsonify({"ok": True, "user": updated})
+
+
+@app.route("/admin/api/connections", methods=["GET"])
+@login_required
+def api_connections() -> Any:
+    username = (request.args.get("username") or "").strip()
+    status = (request.args.get("status") or "").strip()
+    q = (request.args.get("q") or "").strip()
+    try:
+        limit = int(request.args.get("limit") or 300)
+    except ValueError:
+        limit = 300
+    rows = db.list_connection_logs(username=username, status=status, query=q, limit=limit)
+    for r in rows:
+        r["country_flag"] = geoip_helper.country_flag(r.get("country_code", ""))
+    return jsonify({"items": rows})
 
 
 _last_nginx_log_poll_ts: Optional[int] = None

@@ -109,7 +109,12 @@
             return;
         }
 
-        function formatLastLogin(isoStr, ipStr) {
+        function formatLastLogin(u) {
+            var isoStr = u.last_login_at || "";
+            var ipStr = u.last_login_ip || "";
+            var ccFlag = u.last_login_country_flag || "";
+            var ccName = u.last_login_country_name || u.last_login_country || "";
+            var macStr = u.last_login_mac || "";
             if (!isoStr) {
                 return '<span class="muted-text" title="Пользователь ещё не входил">—</span>';
             }
@@ -131,11 +136,24 @@
             } else {
                 ago = Math.floor(diffSec / 86400) + " дн. назад";
             }
-            var tip = "Последний вход: " + fullDate + (ipStr ? " (IP: " + ipStr + ")" : "");
+            var tip = "Последний вход: " + fullDate +
+                (ipStr ? "\nIP: " + ipStr : "") +
+                (ccName ? "\nСтрана: " + ccName : "") +
+                (macStr ? "\nMAC: " + macStr : "");
+            var ipLine = ipStr
+                ? '<div style="font-size:11px;color:#cbd5e1;white-space:nowrap;margin-top:2px;">' +
+                    '<code>' + escapeHtml(ipStr) + '</code>' +
+                    (ccName ? ' · ' + escapeHtml(ccFlag) + ' ' + escapeHtml(ccName) : "") +
+                  "</div>"
+                : "";
+            var macLine = macStr
+                ? '<div style="font-size:10.5px;color:#94a3b8;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">MAC: ' + escapeHtml(macStr) + "</div>"
+                : "";
             return (
                 '<div class="last-login-cell" title="' + escapeHtml(tip) + '">' +
-                    '<div style="font-size:12.5px;font-weight:500;white-space:nowrap;">' + escapeHtml(datePart) + "</div>" +
-                    '<div style="font-size:11px;color:#94a3b8;white-space:nowrap;">' + escapeHtml(ago) + "</div>" +
+                    '<div style="font-size:12.5px;font-weight:500;white-space:nowrap;">' + escapeHtml(datePart) + ' <span style="font-size:11px;color:#94a3b8;font-weight:400;">· ' + escapeHtml(ago) + "</span></div>" +
+                    ipLine +
+                    macLine +
                 "</div>"
             );
         }
@@ -191,6 +209,37 @@
                     "<span>🌐 Внешний</span>" +
                   "</label>"
                 : "";
+            var isDevLockOn = !!u.device_lock_enabled;
+            var boundId = u.bound_device_id || "";
+            var devLockHtml = "";
+            if (hasPerm("edit_users")) {
+                var boundTip = boundId
+                    ? ("Привязано: " + (u.bound_device_info || boundId) + (u.bound_device_ip ? " (" + u.bound_device_ip + ")" : "") + (u.bound_device_mac ? " MAC: " + u.bound_device_mac : ""))
+                    : "При первом входе устройство будет автоматически привязано к учётной записи";
+                devLockHtml =
+                    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">' +
+                        '<label class="ext-toggle-label' + (isDevLockOn ? " is-on" : "") + '" title="' + escapeHtml(boundTip) + '" style="margin-top:0;">' +
+                            '<input type="checkbox" class="ext-toggle-input js-dev-lock" data-user="' + escapeHtml(u.username) + '"' + (isDevLockOn ? " checked" : "") + ">" +
+                            '<span class="ext-toggle-slider"></span>' +
+                            "<span>🔒 Устройство</span>" +
+                        "</label>" +
+                        (isDevLockOn && boundId
+                            ? '<button type="button" class="btn btn-sm btn-ghost js-dev-reset" data-user="' + escapeHtml(u.username) + '" title="' + escapeHtml(boundTip) + ' — нажмите, чтобы сбросить привязку" style="padding:2px 6px;font-size:11px;">🔓 Сброс</button>'
+                            : ""
+                        ) +
+                    "</div>" +
+                    (isDevLockOn
+                        ? '<div style="font-size:10.5px;color:' + (boundId ? "#86efac" : "#fbbf24") + ';margin-top:2px;">' +
+                            (boundId
+                                ? "🔒 " + escapeHtml(u.bound_device_info || boundId) + (u.bound_device_mac ? " · " + escapeHtml(u.bound_device_mac) : "")
+                                : "⏳ Ждёт первого входа для привязки"
+                            ) +
+                          "</div>"
+                        : ""
+                    );
+            } else if (isDevLockOn) {
+                devLockHtml = '<div style="font-size:11px;color:#86efac;margin-top:3px;">🔒 Привязано к устройству</div>';
+            }
             return (
                 "<tr>" +
                     "<td>" +
@@ -198,9 +247,10 @@
                         '<div class="user-fullname">' + escapeHtml(u.full_name || "Без комментария") + "</div>" +
                         expBadge +
                         extSwitchHtml +
+                        devLockHtml +
                     "</td>" +
                     "<td>" + statusBadge(u.status, u.username) + "</td>" +
-                    "<td>" + formatLastLogin(u.last_login_at, u.last_login_ip) + "</td>" +
+                    "<td>" + formatLastLogin(u) + "</td>" +
                     "<td>" + ramCell + "</td>" +
                     "<td>" + cpuCell + "</td>" +
                     "<td>" + escapeHtml(u.mem_limit) + " / " + escapeHtml(u.cpus) + " CPU</td>" +
@@ -1550,6 +1600,170 @@
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
                 e.preventDefault();
                 $("search-input").focus();
+            }
+        });
+
+        // --- Привязка устройств и История подключений ---
+        async function loadConnectionsModal() {
+            var tbody = $("conn-tbody");
+            if (!tbody) return;
+            var uFilter = $("conn-user-filter") ? $("conn-user-filter").value : "";
+            var sFilter = $("conn-status-filter") ? $("conn-status-filter").value : "";
+            var qFilter = $("conn-search") ? $("conn-search").value.trim() : "";
+            tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">Загрузка…</td></tr>';
+            try {
+                var qs = new URLSearchParams();
+                if (uFilter) qs.set("username", uFilter);
+                if (sFilter) qs.set("status", sFilter);
+                if (qFilter) qs.set("q", qFilter);
+                qs.set("limit", "300");
+                var data = await apiFetch("/admin/api/connections?" + qs.toString());
+                var items = data.items || [];
+                if (items.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">Записей пока нет.</td></tr>';
+                    return;
+                }
+                function fmtTs(iso) {
+                    if (!iso) return "—";
+                    var d = new Date(iso);
+                    if (isNaN(d.getTime())) return escapeHtml(iso);
+                    function p2(n) { return n < 10 ? "0" + n : "" + n; }
+                    return p2(d.getDate()) + "." + p2(d.getMonth() + 1) + "." + d.getFullYear() + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) + ":" + p2(d.getSeconds());
+                }
+                tbody.innerHTML = items.map(function (it) {
+                    var stBadge = it.status === "denied"
+                        ? '<span class="badge badge-danger">🚫 Запрещён</span>'
+                        : (it.status === "bound"
+                            ? '<span class="badge badge-pending">🔒 Привязан</span>'
+                            : '<span class="badge badge-running">✅ Разрешён</span>');
+                    var countryTxt = (it.country_flag || "") + " " + (it.country_name || it.country_code || "—");
+                    var devMeta =
+                        '<div><strong>' + escapeHtml(it.device_info || "—") + "</strong></div>" +
+                        '<div style="font-size:11px;color:#94a3b8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">' +
+                            escapeHtml(it.device_id || "") +
+                            (it.mac ? " · MAC: " + escapeHtml(it.mac) : "") +
+                        "</div>" +
+                        (it.reason ? '<div style="font-size:11px;color:#fca5a5;">' + escapeHtml(it.reason) + "</div>" : "");
+                    var bindBtn = (hasPerm("edit_users") && it.device_id)
+                        ? '<button type="button" class="btn btn-sm btn-secondary js-conn-bind"' +
+                            ' data-user="' + escapeHtml(it.username) + '"' +
+                            ' data-dev-id="' + escapeHtml(it.device_id) + '"' +
+                            ' data-dev-info="' + escapeHtml(it.device_info || "") + '"' +
+                            ' data-ip="' + escapeHtml(it.ip || "") + '"' +
+                            ' data-cc="' + escapeHtml(it.country_code || "") + '"' +
+                            ' data-mac="' + escapeHtml(it.mac || "") + '"' +
+                            ' title="Разрешить вход только с этого устройства">✅ Привязать</button>'
+                        : "—";
+                    return (
+                        "<tr>" +
+                            '<td style="white-space:nowrap;">' + fmtTs(it.created_at) + "</td>" +
+                            '<td><strong>' + escapeHtml(it.username) + "</strong></td>" +
+                            '<td><div><code>' + escapeHtml(it.ip || "—") + '</code></div><div style="font-size:11.5px;color:#cbd5e1;">' + escapeHtml(countryTxt) + "</div></td>" +
+                            "<td>" + devMeta + "</td>" +
+                            "<td>" + stBadge + "</td>" +
+                            "<td>" + bindBtn + "</td>" +
+                        "</tr>"
+                    );
+                }).join("");
+            } catch (err) {
+                tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">Ошибка загрузки: ' + escapeHtml(err.message) + "</td></tr>";
+            }
+        }
+
+        if ($("btn-connections")) {
+            $("btn-connections").addEventListener("click", function () {
+                var sel = $("conn-user-filter");
+                if (sel) {
+                    var cur = sel.value;
+                    sel.innerHTML = '<option value="">Все пользователи</option>' +
+                        state.users.map(function (u) {
+                            return '<option value="' + escapeHtml(u.username) + '">' + escapeHtml(u.username) + "</option>";
+                        }).join("");
+                    sel.value = cur;
+                }
+                openModal("modal-connections");
+                loadConnectionsModal();
+            });
+        }
+        if ($("btn-conn-refresh")) $("btn-conn-refresh").addEventListener("click", loadConnectionsModal);
+        if ($("conn-user-filter")) $("conn-user-filter").addEventListener("change", loadConnectionsModal);
+        if ($("conn-status-filter")) $("conn-status-filter").addEventListener("change", loadConnectionsModal);
+        if ($("conn-search")) {
+            var connSearchTimer = null;
+            $("conn-search").addEventListener("input", function () {
+                clearTimeout(connSearchTimer);
+                connSearchTimer = setTimeout(loadConnectionsModal, 300);
+            });
+        }
+
+        // Делегирование событий для переключателя привязки устройства, сброса и привязки из журнала
+        document.addEventListener("change", async function (e) {
+            var chk = e.target.closest ? e.target.closest(".js-dev-lock") : null;
+            if (!chk) return;
+            var uname = chk.getAttribute("data-user");
+            var enabled = !!chk.checked;
+            chk.disabled = true;
+            try {
+                await apiFetch("/admin/api/users/" + encodeURIComponent(uname) + "/device-lock", {
+                    method: "POST",
+                    body: JSON.stringify({ enabled: enabled }),
+                });
+                toast(enabled
+                    ? ("Привязка к устройству включена для " + uname)
+                    : ("Привязка к устройству отключена для " + uname), "success");
+                await loadOverview();
+            } catch (err) {
+                chk.checked = !enabled;
+                toast("Ошибка: " + err.message, "error");
+            } finally {
+                chk.disabled = false;
+            }
+        });
+
+        document.addEventListener("click", async function (e) {
+            var resetBtn = e.target.closest ? e.target.closest(".js-dev-reset") : null;
+            if (resetBtn) {
+                var uname = resetBtn.getAttribute("data-user");
+                if (!window.confirm("Сбросить привязанное устройство для «" + uname + "»?\nПри следующем входе к учётке привяжется новое устройство.")) return;
+                resetBtn.disabled = true;
+                try {
+                    await apiFetch("/admin/api/users/" + encodeURIComponent(uname) + "/device-reset", { method: "POST" });
+                    toast("Привязка устройства сброшена для " + uname, "success");
+                    await loadOverview();
+                } catch (err) {
+                    toast("Ошибка: " + err.message, "error");
+                } finally {
+                    resetBtn.disabled = false;
+                }
+                return;
+            }
+
+            var bindBtn = e.target.closest ? e.target.closest(".js-conn-bind") : null;
+            if (bindBtn) {
+                var bUser = bindBtn.getAttribute("data-user");
+                var bDevId = bindBtn.getAttribute("data-dev-id");
+                var bDevInfo = bindBtn.getAttribute("data-dev-info");
+                if (!window.confirm("Привязать учётку «" + bUser + "» к устройству " + (bDevInfo || bDevId) + " (" + bDevId + ") и разрешить вход только с него?")) return;
+                bindBtn.disabled = true;
+                try {
+                    await apiFetch("/admin/api/users/" + encodeURIComponent(bUser) + "/device-bind", {
+                        method: "POST",
+                        body: JSON.stringify({
+                            device_id: bDevId,
+                            device_info: bDevInfo,
+                            ip: bindBtn.getAttribute("data-ip"),
+                            country_code: bindBtn.getAttribute("data-cc"),
+                            mac: bindBtn.getAttribute("data-mac"),
+                        }),
+                    });
+                    toast("Устройство " + bDevId + " привязано к " + bUser, "success");
+                    await loadOverview();
+                    await loadConnectionsModal();
+                } catch (err) {
+                    toast("Ошибка: " + err.message, "error");
+                } finally {
+                    bindBtn.disabled = false;
+                }
             }
         });
 

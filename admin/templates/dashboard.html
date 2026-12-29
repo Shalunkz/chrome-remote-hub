@@ -30,6 +30,7 @@
             {% if admin_role == 'admin' or admin_perms.manage_accounts %}
             <button type="button" id="btn-accounts" class="btn btn-ghost">👥 Учётки</button>
             {% endif %}
+            <button type="button" id="btn-connections" class="btn btn-ghost">📡 Подключения</button>
             {% if admin_role == 'admin' or admin_perms.manage_settings %}
             <button type="button" id="btn-history" class="btn btn-ghost">📜 Журнал и Блок</button>
             <button type="button" id="btn-settings" class="btn btn-ghost">⚙ Настройки</button>
@@ -651,9 +652,54 @@
         </div>
     </div>
 
+    <!-- Модальное окно: История подключений и привязка устройств -->
+    <div id="modal-connections" class="modal-backdrop hidden">
+        <div class="modal modal-wide" style="max-width:1180px;">
+            <div class="modal-header">
+                <h2>📡 История подключений и устройства</h2>
+                <button type="button" class="btn-icon modal-close" data-close="modal-connections">✕</button>
+            </div>
+            <div class="modal-body">
+                <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;align-items:center;">
+                    <select id="conn-user-filter" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.2);color:#f1f5f9;border-radius:10px;padding:7px 12px;font-size:13px;">
+                        <option value="">Все пользователи</option>
+                    </select>
+                    <select id="conn-status-filter" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.2);color:#f1f5f9;border-radius:10px;padding:7px 12px;font-size:13px;">
+                        <option value="">Все статусы</option>
+                        <option value="allowed">✅ Разрешённые</option>
+                        <option value="bound">🔒 Привязка устройства</option>
+                        <option value="denied">🚫 Запрещённые</option>
+                    </select>
+                    <input type="search" id="conn-search" class="search-input" placeholder="Поиск по IP, стране, MAC, коду устройства…" style="flex:1;min-width:220px;">
+                    <button type="button" id="btn-conn-refresh" class="btn btn-secondary btn-sm">↻ Обновить</button>
+                </div>
+                <div class="table-wrap" style="max-height:58vh;overflow:auto;">
+                    <table class="users-table" style="font-size:12.5px;">
+                        <thead>
+                            <tr>
+                                <th>Время</th>
+                                <th>Пользователь</th>
+                                <th>IP-адрес / Страна</th>
+                                <th>Устройство / MAC / Код</th>
+                                <th>Статус</th>
+                                <th>Действие</th>
+                            </tr>
+                        </thead>
+                        <tbody id="conn-tbody">
+                            <tr><td colspan="6" class="empty-cell">Загрузка истории подключений…</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-ghost modal-close" data-close="modal-connections">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
     <div id="toast-container" class="toast-container"></div>
 
     <script>window.CHROME_REMOTE_ROLE = "{{ admin_role }}"; window.CHROME_REMOTE_USER = "{{ admin_user }}"; window.CHROME_REMOTE_PERMS = {{ admin_perms | tojson }};</script>
-    <script src="/admin/static/app.js?v=20261228i"></script>
+    <script src="/admin/static/app.js?v=20261229a"></script>
 </body>
 </html>

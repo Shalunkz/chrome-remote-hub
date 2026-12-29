@@ -83,6 +83,23 @@ def init_db() -> None:
                     permissions TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS connection_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL,
+                    ip TEXT NOT NULL DEFAULT '',
+                    country_code TEXT NOT NULL DEFAULT '',
+                    country_name TEXT NOT NULL DEFAULT '',
+                    mac TEXT NOT NULL DEFAULT '',
+                    device_id TEXT NOT NULL DEFAULT '',
+                    device_info TEXT NOT NULL DEFAULT '',
+                    user_agent TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'allowed',
+                    reason TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_conn_logs_user_time ON connection_logs(username, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_conn_logs_time ON connection_logs(created_at DESC);
                 """
             )
             # Мягкая миграция для уже существующей таблицы admin_accounts
@@ -131,6 +148,20 @@ def init_db() -> None:
                 conn.execute(
                     "ALTER TABLE users ADD COLUMN last_login_ip TEXT NOT NULL DEFAULT ''"
                 )
+            for col_name, col_def in (
+                ("last_login_country", "TEXT NOT NULL DEFAULT ''"),
+                ("last_login_country_name", "TEXT NOT NULL DEFAULT ''"),
+                ("last_login_mac", "TEXT NOT NULL DEFAULT ''"),
+                ("device_lock_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                ("bound_device_id", "TEXT NOT NULL DEFAULT ''"),
+                ("bound_device_info", "TEXT NOT NULL DEFAULT ''"),
+                ("bound_device_ip", "TEXT NOT NULL DEFAULT ''"),
+                ("bound_device_country", "TEXT NOT NULL DEFAULT ''"),
+                ("bound_device_mac", "TEXT NOT NULL DEFAULT ''"),
+                ("bound_device_at", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in u_cols:
+                    conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
             # Создаём главного администратора из .env, если таблица учёток ещё пуста
             cnt = conn.execute("SELECT COUNT(*) AS c FROM admin_accounts").fetchone()["c"]
             if cnt == 0:
@@ -230,22 +261,243 @@ def bulk_update_last_logins(updates: Dict[str, Tuple[str, str]]) -> None:
     """Обновляет last_login_at и last_login_ip для пользователей только если новое время свежее."""
     if not updates:
         return
+    from geoip_helper import lookup_arp_mac, lookup_country
+
     with _db_lock:
         conn = get_conn()
         try:
             for uname, (iso_ts, ip) in updates.items():
                 if not iso_ts:
                     continue
+                cc, cname = lookup_country(ip, Config.DATA_DIR)
+                mac = lookup_arp_mac(ip)
                 conn.execute(
                     """
                     UPDATE users
-                    SET last_login_at = ?, last_login_ip = ?
+                    SET last_login_at = ?,
+                        last_login_ip = ?,
+                        last_login_country = CASE WHEN ? != '' THEN ? ELSE last_login_country END,
+                        last_login_country_name = CASE WHEN ? != '' THEN ? ELSE last_login_country_name END,
+                        last_login_mac = CASE WHEN ? != '' THEN ? ELSE last_login_mac END
                     WHERE username = ?
                       AND (last_login_at = '' OR last_login_at < ?)
                     """,
-                    (iso_ts, ip or "", uname, iso_ts),
+                    (iso_ts, ip or "", cc, cc, cname, cname, mac, mac, uname, iso_ts),
                 )
             conn.commit()
+        finally:
+            conn.close()
+
+
+def set_user_device_lock(username: str, enabled: bool) -> Optional[Dict[str, Any]]:
+    now = _utc_now_iso()
+    with _db_lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "UPDATE users SET device_lock_enabled = ?, updated_at = ? WHERE username = ?",
+                (1 if enabled else 0, now, username.strip()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return get_user(username)
+
+
+def bind_user_device(
+    username: str,
+    device_id: str,
+    device_info: str = "",
+    ip: str = "",
+    country: str = "",
+    mac: str = "",
+    enable_lock: Optional[bool] = None,
+) -> Optional[Dict[str, Any]]:
+    now = _utc_now_iso()
+    with _db_lock:
+        conn = get_conn()
+        try:
+            if enable_lock is None:
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET bound_device_id = ?, bound_device_info = ?, bound_device_ip = ?,
+                        bound_device_country = ?, bound_device_mac = ?, bound_device_at = ?,
+                        updated_at = ?
+                    WHERE username = ?
+                    """,
+                    (
+                        device_id.strip(),
+                        device_info.strip(),
+                        ip.strip(),
+                        country.strip(),
+                        mac.strip(),
+                        now,
+                        now,
+                        username.strip(),
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET device_lock_enabled = ?,
+                        bound_device_id = ?, bound_device_info = ?, bound_device_ip = ?,
+                        bound_device_country = ?, bound_device_mac = ?, bound_device_at = ?,
+                        updated_at = ?
+                    WHERE username = ?
+                    """,
+                    (
+                        1 if enable_lock else 0,
+                        device_id.strip(),
+                        device_info.strip(),
+                        ip.strip(),
+                        country.strip(),
+                        mac.strip(),
+                        now,
+                        now,
+                        username.strip(),
+                    ),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    return get_user(username)
+
+
+def reset_user_device_binding(username: str) -> Optional[Dict[str, Any]]:
+    now = _utc_now_iso()
+    with _db_lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                UPDATE users
+                SET bound_device_id = '', bound_device_info = '', bound_device_ip = '',
+                    bound_device_country = '', bound_device_mac = '', bound_device_at = '',
+                    updated_at = ?
+                WHERE username = ?
+                """,
+                (now, username.strip()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return get_user(username)
+
+
+def record_connection_event(
+    username: str,
+    ip: str,
+    country_code: str,
+    country_name: str,
+    mac: str,
+    device_id: str,
+    device_info: str,
+    user_agent: str,
+    status: str = "allowed",
+    reason: str = "",
+) -> None:
+    """Записывает событие подключения в connection_logs (с дедупликацией 120 сек)
+    и обновляет last_login_* при успешном входе."""
+    now = _utc_now_iso()
+    with _db_lock:
+        conn = get_conn()
+        try:
+            if status in ("allowed", "bound"):
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET last_login_at = ?,
+                        last_login_ip = ?,
+                        last_login_country = ?,
+                        last_login_country_name = ?,
+                        last_login_mac = CASE WHEN ? != '' THEN ? ELSE last_login_mac END
+                    WHERE username = ?
+                    """,
+                    (now, ip, country_code, country_name, mac, mac, username),
+                )
+            # Дедупликация: не пишем дубль той же пары (username, ip, device_id, status) чаще раза в 2 минуты
+            last_row = conn.execute(
+                """
+                SELECT created_at FROM connection_logs
+                WHERE username = ? AND ip = ? AND device_id = ? AND status = ?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (username, ip, device_id, status),
+            ).fetchone()
+            should_insert = True
+            if last_row and last_row["created_at"]:
+                try:
+                    prev_dt = datetime.strptime(last_row["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                    now_dt = datetime.now(timezone.utc)
+                    if (now_dt - prev_dt).total_seconds() < 120:
+                        should_insert = False
+                except Exception:
+                    pass
+            if should_insert:
+                conn.execute(
+                    """
+                    INSERT INTO connection_logs
+                        (username, ip, country_code, country_name, mac, device_id, device_info, user_agent, status, reason, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        username,
+                        ip,
+                        country_code,
+                        country_name,
+                        mac,
+                        device_id,
+                        device_info,
+                        (user_agent or "")[:300],
+                        status,
+                        reason,
+                        now,
+                    ),
+                )
+                # Оставляем последние 5000 записей
+                conn.execute(
+                    """
+                    DELETE FROM connection_logs
+                    WHERE id NOT IN (SELECT id FROM connection_logs ORDER BY id DESC LIMIT 5000)
+                    """
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def list_connection_logs(
+    username: str = "",
+    status: str = "",
+    query: str = "",
+    limit: int = 300,
+) -> List[Dict[str, Any]]:
+    clauses: List[str] = []
+    params: List[Any] = []
+    if username:
+        clauses.append("username = ?")
+        params.append(username.strip())
+    if status in ("allowed", "denied", "bound"):
+        clauses.append("status = ?")
+        params.append(status)
+    if query:
+        like = f"%{query.strip()}%"
+        clauses.append(
+            "(username LIKE ? OR ip LIKE ? OR country_name LIKE ? OR country_code LIKE ? OR mac LIKE ? OR device_id LIKE ? OR device_info LIKE ?)"
+        )
+        params.extend([like] * 7)
+    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(max(1, min(int(limit), 1000)))
+    with _db_lock:
+        conn = get_conn()
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM connection_logs {where_sql} ORDER BY id DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
         finally:
             conn.close()
 
