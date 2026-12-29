@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import os
@@ -847,6 +848,30 @@ server {{
                     max_id = sub
         return max_id
 
+    @staticmethod
+    def _compute_bookmarks_checksum(roots: Dict[str, Any]) -> str:
+        """Вычисляет точный MD5-checksum файла Bookmarks по алгоритму Chromium (bookmark_codec.cc)."""
+        h = hashlib.md5()
+
+        def _walk(node: Any) -> None:
+            if not isinstance(node, dict):
+                return
+            h.update(str(node.get("id", "")).encode("utf-8"))
+            h.update(str(node.get("name", "")).encode("utf-16le"))
+            ntype = node.get("type")
+            if ntype == "folder":
+                h.update(b"folder")
+                for ch in node.get("children") or []:
+                    _walk(ch)
+            else:
+                h.update(b"url")
+                h.update(str(node.get("url", "")).encode("utf-8"))
+
+        for root_key in ("bookmark_bar", "other", "synced"):
+            if root_key in roots:
+                _walk(roots[root_key])
+        return h.hexdigest()
+
     def sync_bookmark_bar_file(
         self,
         username: str,
@@ -1021,8 +1046,7 @@ server {{
 
             doc["roots"]["bookmark_bar"]["children"] = final_children
             doc["roots"]["bookmark_bar"]["date_modified"] = now_ts
-            # Убираем checksum, чтобы Chrome пересчитал его чисто при следующем запуске
-            doc.pop("checksum", None)
+            doc["checksum"] = self._compute_bookmarks_checksum(doc["roots"])
 
             bm_path.write_text(json.dumps(doc, ensure_ascii=False, indent=3) + "\n", encoding="utf-8")
             try:
@@ -1030,6 +1054,12 @@ server {{
                 os.chmod(bm_path, 0o600)
             except OSError:
                 pass
+            bm_bak = default_dir / "Bookmarks.bak"
+            if bm_bak.exists():
+                try:
+                    bm_bak.unlink()
+                except OSError:
+                    pass
         finally:
             if watchdog_paused and container_obj is not None:
                 try:
