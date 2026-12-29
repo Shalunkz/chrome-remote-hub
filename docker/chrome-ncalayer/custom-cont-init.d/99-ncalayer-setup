@@ -63,9 +63,11 @@ if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     xmodmap -e "keycode 154 = VoidSymbol" -e "keycode 230 = VoidSymbol" 2>/dev/null || true
     tint2 -c /etc/tint2rc &
 fi
+export GDK_SCALE=1
+export GDK_DPI_SCALE=1
 /usr/local/bin/start-ncalayer.sh &
 /usr/local/bin/chrome-watchdog.sh &
-wrapped-chrome --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI} &
+wrapped-chrome --force-device-scale-factor=1 --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI} &
 EOF
     chmod +x "$file"
 }

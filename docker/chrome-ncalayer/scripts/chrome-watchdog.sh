@@ -6,6 +6,8 @@ set -u
 export HOME="${HOME:-/config}"
 export LC_ALL="ru_RU.UTF-8"
 export LANG="ru_RU.UTF-8"
+export GDK_SCALE=1
+export GDK_DPI_SCALE=1
 
 clean_chrome_crash_flag() {
     local prefs="/config/.config/google-chrome/Default/Preferences"
@@ -20,7 +22,7 @@ sleep 5
 while true; do
     if ! pgrep -f "/opt/google/chrome/chrome" >/dev/null 2>&1; then
         clean_chrome_crash_flag
-        wrapped-chrome --disable-session-crashed-bubble ${CHROME_CLI:-} >/dev/null 2>&1 &
+        wrapped-chrome --force-device-scale-factor=1 --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI:-} >/dev/null 2>&1 &
         sleep 4
     fi
     sleep 2
