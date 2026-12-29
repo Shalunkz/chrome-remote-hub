@@ -1476,6 +1476,22 @@ def _is_primary_browser_hit(orig_uri: str, upgrade: str) -> bool:
     return False
 
 
+_LINK_PREVIEW_BOT_RE = re.compile(
+    r"(whatsapp|telegrambot|facebookexternalhit|facebot|twitterbot|slackbot|discordbot|"
+    r"viber|skypeuripreview|linkedinbot|vkshare|applebot|bingpreview|googlebot|"
+    r"yandexbot|duckduckbot|embedly|quora link preview|pinterest|bitlybot|curl/|wget/|"
+    r"python-requests|go-http-client|okhttp|headlesschrome)",
+    re.IGNORECASE,
+)
+
+
+def _is_link_preview_bot(user_agent: str) -> bool:
+    ua = (user_agent or "").strip()
+    if not ua:
+        return True
+    return bool(_LINK_PREVIEW_BOT_RE.search(ua))
+
+
 @app.route("/admin/internal/device-auth/<username>", methods=["GET", "POST", "HEAD", "OPTIONS"])
 def internal_device_auth(username: str) -> Any:
     user = db.get_user(username)
@@ -1486,6 +1502,11 @@ def internal_device_auth(username: str) -> Any:
     ua = request.headers.get("User-Agent", "")
     orig_uri = request.headers.get("X-Original-URI", "")
     upgrade = request.headers.get("X-Original-Upgrade", "")
+
+    # Игнорируем ботов предпросмотра ссылок (WhatsApp, Telegram, Slack, Viber и др.),
+    # чтобы отправка ссылки в мессенджер НЕ привязывала бота как устройство пользователя!
+    if _is_link_preview_bot(ua):
+        return Response("Preview bot ignored", status=403)
 
     dev_id = (request.headers.get("X-Device-Id") or "").strip() or _extract_valid_device_id()
     need_cookie = False
