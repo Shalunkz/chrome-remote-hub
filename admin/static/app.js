@@ -59,6 +59,7 @@
 
     async function apiFetch(url, options) {
         var opts = options || {};
+        opts.cache = "no-store";
         opts.headers = Object.assign({ "Accept": "application/json" }, opts.headers || {});
         var resp = await fetch(url, opts);
         if (resp.status === 401) {
@@ -1704,11 +1705,17 @@
             var enabled = !!chk.checked;
             chk.disabled = true;
             try {
-                await apiFetch("/admin/api/users/" + encodeURIComponent(uname) + "/device-lock", {
+                var res = await apiFetch("/admin/api/users/" + encodeURIComponent(uname) + "/device-lock", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ enabled: enabled }),
                 });
+                state.users.forEach(function (u) {
+                    if (u.username === uname) {
+                        u.device_lock_enabled = enabled ? 1 : 0;
+                    }
+                });
+                renderUsers();
                 toast(enabled
                     ? ("Привязка к устройству включена для " + uname)
                     : ("Привязка к устройству отключена для " + uname), "success");
