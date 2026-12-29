@@ -1,0 +1,69 @@
+# Панель задач Chrome Remote Hub (tint2): кнопки Chrome/ЭЦП, окна, системный трей NCALayer, часы
+
+rounded = 0
+border_width = 0
+background_color = #0f172a 94
+border_color = #334155 100
+
+rounded = 6
+border_width = 0
+background_color = #1e293b 100
+border_color = #38bdf8 60
+
+rounded = 6
+border_width = 1
+background_color = #0284c7 85
+border_color = #38bdf8 100
+
+# Панель внизу экрана
+panel_items = LTSC
+panel_size = 100% 36
+panel_margin = 0 0
+panel_padding = 6 4 6
+panel_background_id = 1
+wm_menu = 1
+panel_dock = 0
+panel_position = bottom center horizontal
+panel_layer = top
+panel_monitor = all
+strut_policy = follow_size
+
+# Быстрый запуск: Google Chrome и папка с ключами ЭЦП
+launcher_padding = 4 2 8
+launcher_background_id = 0
+launcher_icon_size = 24
+launcher_item_app = /usr/share/applications/google-chrome.desktop
+launcher_item_app = /config/Desktop/EDS_Keys.desktop
+
+# Список открытых окон
+taskbar_mode = single_desktop
+taskbar_padding = 4 2 4
+taskbar_background_id = 0
+taskbar_active_background_id = 0
+task_icon = 1
+task_text = 1
+task_maximum_size = 220 30
+task_padding = 8 4 6
+task_font = Sans 10
+task_font_color = #cbd5e1 100
+task_active_font_color = #ffffff 100
+task_background_id = 2
+task_active_background_id = 3
+mouse_left = toggle_iconify
+mouse_middle = close
+
+# Системный трей (здесь отображается иконка NCALayer!)
+systray_padding = 6 4 6
+systray_background_id = 0
+systray_sort = ascending
+systray_icon_size = 22
+systray_icon_asb = 100 0 0
+
+# Часы
+time1_format = %H:%M
+time1_font = Sans Bold 10
+time2_format = %d.%m
+time2_font = Sans 8
+clock_font_color = #f1f5f9 100
+clock_padding = 8 2
+clock_background_id = 0

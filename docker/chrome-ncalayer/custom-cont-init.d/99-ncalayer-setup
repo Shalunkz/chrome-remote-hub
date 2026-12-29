@@ -1,0 +1,86 @@
+#!/usr/bin/with-contenv bash
+# Инициализация окружения пользователя при старте контейнера linuxserver/chrome (Selkies/labwc + X11)
+
+set -e
+
+mkdir -p /config/EDS /config/SharedKeys /config/.pki/nssdb /config/.config/labwc /config/.config/openbox /config/.config/gtk-3.0 /config/Desktop
+
+# Права на папки профиля
+chown -R abc:abc /config/EDS /config/.pki /config/.config /config/Desktop 2>/dev/null || true
+
+# Закладки в левой панели окна выбора файла (GTK3 — диалог NCALayer, Chrome и PCManFM!)
+cat <<'EOF' > /config/.config/gtk-3.0/bookmarks
+file:///config/Downloads Загрузки
+file:///config/SharedKeys Ключи ЭЦП (Общие)
+file:///config/EDS Личные ключи ЭЦП
+EOF
+cp /config/.config/gtk-3.0/bookmarks /config/.gtk-bookmarks
+ln -sfn /config/SharedKeys "/config/Desktop/Ключи ЭЦП"
+ln -sfn /config/Downloads "/config/Desktop/Загрузки"
+chown -h abc:abc /config/.config/gtk-3.0/bookmarks /config/.gtk-bookmarks "/config/Desktop/Ключи ЭЦП" "/config/Desktop/Загрузки" 2>/dev/null || true
+
+# Сбрасываем флаг некорректного завершения Chrome, чтобы не всплывала плашка «Восстановить страницы»
+PREFS="/config/.config/google-chrome/Default/Preferences"
+if [ -f "$PREFS" ]; then
+    sed -i 's/"exited_cleanly":false/"exited_cleanly":true/g; s/"exit_type":"Crashed"/"exit_type":"Normal"/g' "$PREFS" 2>/dev/null || true
+fi
+
+# Политика Google Chrome: автоматически восстанавливать ранее открытые вкладки после перезапуска
+mkdir -p /etc/opt/chrome/policies/managed
+if [ ! -f /etc/opt/chrome/policies/managed/chrome_remote.json ]; then
+cat <<'EOF' > /etc/opt/chrome/policies/managed/chrome_remote.json
+{
+  "RestoreOnStartup": 1
+}
+EOF
+fi
+
+# Импорт корневых сертификатов НУЦ РК в NSS-базу Chrome
+su -s /bin/bash abc -c "/usr/local/bin/install-nca-certs.sh" || true
+
+# Ярлык на папку с ключами ЭЦП (.p12)
+cat <<'EOF' > /config/Desktop/EDS_Keys.desktop
+[Desktop Entry]
+Type=Application
+Name=Ключи ЭЦП (.p12)
+Comment=Папка с файловыми ключами ЭЦП
+Exec=pcmanfm /config/EDS
+Icon=folder
+Terminal=false
+EOF
+chmod +x /config/Desktop/EDS_Keys.desktop
+chown abc:abc /config/Desktop/EDS_Keys.desktop
+
+# Записываем единый autostart для X11 (Openbox + tint2) и Wayland (labwc):
+write_autostart() {
+    local file="$1"
+    cat <<'EOF' > "$file"
+#!/bin/bash
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    # Раскладка us,ru + блокировка мультимедийных keycode 154 и 230,
+    # чтобы Selkies не вешал на них русские «м» (U043C) и «л» (U043B)
+    setxkbmap -layout us,ru -option grp:alt_shift_toggle 2>/dev/null || true
+    xmodmap -e "keycode 154 = VoidSymbol" -e "keycode 230 = VoidSymbol" 2>/dev/null || true
+    tint2 -c /etc/tint2rc &
+fi
+/usr/local/bin/start-ncalayer.sh &
+/usr/local/bin/chrome-watchdog.sh &
+wrapped-chrome --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI} &
+EOF
+    chmod +x "$file"
+}
+
+write_autostart "/defaults/autostart_wayland"
+write_autostart "/defaults/autostart"
+write_autostart "/config/.config/labwc/autostart"
+write_autostart "/config/.config/openbox/autostart"
+chown abc:abc /config/.config/labwc/autostart /config/.config/openbox/autostart 2>/dev/null || true
+
+# Когда SELKIES_WM=false (нативный X11), Selkies запускает /defaults/startwm.sh —
+# запускаем через него полноценный openbox-session (который сам поднимает /config/.config/openbox/autostart)
+cat <<'EOF' > /defaults/startwm.sh
+#!/usr/bin/env bash
+ulimit -c 0
+exec openbox-session
+EOF
+chmod +x /defaults/startwm.sh

@@ -1,0 +1,11 @@
+.env
+data/
+nginx/users.d/*.conf
+nginx/certs/*.pem
+nginx/certs/*.crt
+nginx/certs/*.key
+nginx/certbot-www/
+__pycache__/
+*.pyc
+*.bak.*
+.DS_Store

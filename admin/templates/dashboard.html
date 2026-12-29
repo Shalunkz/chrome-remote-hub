@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b1120">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Chrome Hub">
+    <link rel="manifest" href="/admin/manifest.webmanifest">
+    <link rel="apple-touch-icon" sizes="180x180" href="/admin/static/icons/icon-180.png">
+    <link rel="icon" type="image/svg+xml" href="/admin/static/icons/icon.svg">
+    <title>Chrome Remote Hub — Панель управления</title>
+    <link rel="stylesheet" href="/admin/static/style.css?v=20261228a">
+</head>
+<body>
+    <header class="topbar">
+        <div class="topbar-left">
+            <span class="brand-icon">🌐</span>
+            <div>
+                <div class="brand-title">Chrome Remote Hub</div>
+                <div class="brand-sub">Изолированные браузеры Chrome + NCALayer (ЭЦП .p12)</div>
+            </div>
+        </div>
+        <div class="topbar-right">
+            <span id="image-badge" class="badge badge-muted">Образ: проверка…</span>
+            <button type="button" id="btn-install-pwa" class="btn btn-secondary">📲 В Dock / Приложение</button>
+            <button type="button" id="btn-refresh" class="btn btn-ghost" title="Обновить (Cmd ⌘+R / Ctrl+R)">↻ Обновить</button>
+            <button type="button" id="btn-my-password" class="btn btn-ghost">🔑 Пароль</button>
+            {% if admin_role == 'admin' or admin_perms.manage_accounts %}
+            <button type="button" id="btn-accounts" class="btn btn-ghost">👥 Учётки</button>
+            {% endif %}
+            {% if admin_role == 'admin' or admin_perms.manage_settings %}
+            <button type="button" id="btn-history" class="btn btn-ghost">📜 Журнал и Блок</button>
+            <button type="button" id="btn-settings" class="btn btn-ghost">⚙ Настройки</button>
+            {% endif %}
+            <form method="post" action="/admin/logout" class="inline-form">
+                <button type="submit" class="btn btn-ghost">Выйти ({{ admin_user }} · {{ 'Админ' if admin_role == 'admin' else 'Дежурный' }})</button>
+            </form>
+        </div>
+    </header>
+
+    <main class="container">
+        <!-- Метрики сервера -->
+        <section class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-label">Пользователи онлайн</div>
+                <div class="stat-value"><span id="stat-running">0</span> <span class="stat-sub">/ <span id="stat-total">0</span></span></div>
+                <div class="stat-hint">Остановленные не тратят RAM</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Память сервера (RAM)</div>
+                <div class="stat-value" id="stat-ram">—</div>
+                <div class="progress-bar"><div id="bar-ram" class="progress-fill"></div></div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Процессор (CPU)</div>
+                <div class="stat-value" id="stat-cpu">—</div>
+                <div class="progress-bar"><div id="bar-cpu" class="progress-fill"></div></div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Диск (профили и ЭЦП)</div>
+                <div class="stat-value" id="stat-disk">—</div>
+                <div class="progress-bar"><div id="bar-disk" class="progress-fill"></div></div>
+            </div>
+        </section>
+
+        <!-- Панель действий -->
+        <section class="toolbar">
+            <div class="toolbar-left">
+                {% if admin_role == 'admin' or admin_perms.create_users %}
+                <button type="button" id="btn-add-user" class="btn btn-primary">+ Добавить пользователя</button>
+                <button type="button" id="btn-batch-add" class="btn btn-secondary">⚡ Создать пачкой (10–50)</button>
+                {% endif %}
+                <a href="/admin/api/users/export.csv" class="btn btn-ghost">📥 Экспорт CSV</a>
+                <button type="button" id="btn-smb-share" class="btn btn-ghost" title="Общая сетевая папка ключей ЭЦП и папок загрузок (SMB)">🔑 Папка ключей ЭЦП</button>
+            </div>
+            <div class="toolbar-right">
+                <input type="search" id="search-input" class="search-input" placeholder="Поиск по логину или ФИО… (Cmd ⌘+K / Ctrl+K)">
+                <button type="button" id="btn-start-all" class="btn btn-success-outline">▶ Запустить всех</button>
+                <button type="button" id="btn-restart-all" class="btn btn-secondary">↻ Перезапустить всех</button>
+                <button type="button" id="btn-stop-all" class="btn btn-danger-outline">⏹ Остановить всех</button>
+            </div>
+        </section>
+
+        <!-- Таблица пользователей -->
+        <section class="table-card">
+            <div class="table-wrap">
+                <table class="users-table">
+                    <thead>
+                        <tr>
+                            <th>Пользователь</th>
+                            <th>Статус</th>
+                            <th>RAM</th>
+                            <th>CPU</th>
+                            <th>Лимиты</th>
+                            <th>Ключи ЭЦП</th>
+                            <th>Доступ</th>
+                            <th class="col-actions">Управление</th>
+                        </tr>
+                    </thead>
+                    <tbody id="users-tbody">
+                        <tr>
+                            <td colspan="8" class="empty-cell">Загрузка списка пользователей…</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <!-- Модальное окно: Добавить / Редактировать пользователя -->
+    <div id="modal-user" class="modal-backdrop hidden">
+        <div class="modal">
+            <div class="modal-header">
+                <h2 id="modal-user-title">Новый пользователь</h2>
+                <button type="button" class="btn-icon modal-close" data-close="modal-user">✕</button>
+            </div>
+            <form id="form-user" class="modal-body" novalidate>
+                <input type="hidden" id="f-mode" value="create">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="f-username">Логин (латиница, URL-путь)</label>
+                        <input id="f-username" type="text" required placeholder="i.ivanov или u1" pattern="[a-zA-Z][a-zA-Z0-9._-]{1,23}">
+                    </div>
+                    <div class="form-group">
+                        <label for="f-fullname">ФИО / Комментарий</label>
+                        <input id="f-fullname" type="text" placeholder="Иванов Иван (Бухгалтерия)">
+                    </div>
+                </div>
+                <div class="form-group checkbox-row">
+                    <label class="checkbox-label">
+                        <input id="f-passwordless" type="checkbox" checked>
+                        <span>🔓 Беспарольный вход по ссылке (без запроса логина и пароля)</span>
+                    </label>
+                </div>
+                <div class="form-group" id="f-password-group">
+                    <label for="f-password">Пароль входа в браузер</label>
+                    <div class="input-with-btn">
+                        <input id="f-password" type="text" placeholder="Оставьте пустым для автогенерации">
+                        <button type="button" id="btn-gen-pass" class="btn btn-ghost">🎲 Сгенерировать</button>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="f-expires-at">Срок действия доступа / пароля (пусто = бессрочно)</label>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                        <input id="f-expires-at" type="date" style="flex:1;min-width:150px;">
+                        <button type="button" class="btn btn-sm btn-ghost js-exp-preset" data-days="0">∞ Бессрочно</button>
+                        <button type="button" class="btn btn-sm btn-ghost js-exp-preset" data-days="7">+7 дн.</button>
+                        <button type="button" class="btn btn-sm btn-ghost js-exp-preset" data-days="30">+30 дн.</button>
+                        <button type="button" class="btn btn-sm btn-ghost js-exp-preset" data-days="90">+90 дн.</button>
+                    </div>
+                </div>
+                <div class="form-group checkbox-row">
+                    <label class="checkbox-label">
+                        <input id="f-external-enabled" type="checkbox">
+                        <span>🌐 Персональная внешняя ссылка (Cloudflare <code>br-xxxx.example.com</code>, обязателен пароль)</span>
+                    </label>
+                </div>
+                <div id="f-external-host-box" class="hint-box" style="display:none;border-color:rgba(52,211,153,0.35);background:rgba(16,185,129,0.08);">
+                    <div style="font-weight:600;color:#34d399;margin-bottom:4px;">🌐 Активная внешняя ссылка (Cloudflare DNS)</div>
+                    <div id="f-external-host-val" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;word-break:break-all;"></div>
+                </div>
+                <div class="form-group">
+                    <label for="f-start-url">Стартовая страница Chrome</label>
+                    <input id="f-start-url" type="text" placeholder="https://egov.kz">
+                </div>
+                <div class="form-row-3">
+                    <div class="form-group">
+                        <label for="f-mem">Лимит RAM</label>
+                        <input id="f-mem" type="text" value="2g" placeholder="2g">
+                    </div>
+                    <div class="form-group">
+                        <label for="f-cpus">Лимит CPU</label>
+                        <input id="f-cpus" type="number" step="0.5" min="0.5" max="16" value="2.0">
+                    </div>
+                    <div class="form-group">
+                        <label for="f-shm">SHM (для Chrome)</label>
+                        <input id="f-shm" type="text" value="1g" placeholder="1g">
+                    </div>
+                </div>
+                <div class="form-group checkbox-row" id="f-start-row">
+                    <label class="checkbox-label">
+                        <input id="f-start-now" type="checkbox" checked>
+                        <span>Запустить контейнер сразу после создания</span>
+                    </label>
+                </div>
+                <div id="f-dl-paths-box" class="hint-box" style="display:none;">
+                    <div style="font-weight:600;margin-bottom:6px;">📥 Личная папка загрузок (SMB, скрытая)</div>
+                    <div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all;">
+                        <div>Win: <span id="f-dl-win"></span></div>
+                        <div>Mac: <span id="f-dl-mac"></span></div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-ghost modal-close" data-close="modal-user">Отмена</button>
+                    <button type="submit" id="btn-save-user" class="btn btn-primary">Сохранить</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Модальное окно: Массовое создание -->
+    <div id="modal-batch" class="modal-backdrop hidden">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>Массовое создание пользователей</h2>
+                <button type="button" class="btn-icon modal-close" data-close="modal-batch">✕</button>
+            </div>
+            <form id="form-batch" class="modal-body">
+                <div class="form-row-3">
+                    <div class="form-group">
+                        <label for="b-prefix">Префикс логина</label>
+                        <input id="b-prefix" type="text" value="u" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="b-start">Начальный №</label>
+                        <input id="b-start" type="number" value="1" min="1" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="b-count">Количество (1–50)</label>
+                        <input id="b-count" type="number" value="10" min="1" max="50" required>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="b-mem">Лимит RAM на каждого</label>
+                        <input id="b-mem" type="text" value="2g">
+                    </div>
+                    <div class="form-group">
+                        <label for="b-cpus">Лимит CPU на каждого</label>
+                        <input id="b-cpus" type="number" step="0.5" min="0.5" max="16" value="2.0">
+                    </div>
+                </div>
+                <div class="form-group checkbox-row">
+                    <label class="checkbox-label">
+                        <input id="b-passwordless" type="checkbox" checked>
+                        <span>🔓 Беспарольный вход по ссылке (без запроса пароля)</span>
+                    </label>
+                </div>
+                <div class="form-group checkbox-row">
+                    <label class="checkbox-label">
+                        <input id="b-start-now" type="checkbox">
+                        <span>Запустить все контейнеры сразу (осторожно с RAM!)</span>
+                    </label>
+                </div>
+                <div class="hint-box">
+                    Пароли сгенерируются автоматически. После создания вы сможете выгрузить готовый CSV-файл со всеми ссылками и паролями.
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-ghost modal-close" data-close="modal-batch">Отмена</button>
+                    <button type="submit" id="btn-run-batch" class="btn btn-primary">Создать пользователей</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Модальное окно: Ключи ЭЦП (.p12) -->
+    <div id="modal-eds" class="modal-backdrop hidden">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>Ключи ЭЦП — <span id="eds-username"></span></h2>
+                <button type="button" class="btn-icon modal-close" data-close="modal-eds">✕</button>
+            </div>
+            <div class="modal-body">
+                <p class="muted-text">Файлы сохраняются прямо в папку <code>/config/EDS</code> внутри контейнера и сразу доступны в диалоге выбора ключа NCALayer.</p>
+                <div class="upload-zone" id="eds-upload-zone">
+                    <input type="file" id="eds-file-input" multiple accept=".p12,.pfx,.cer,.crt,.pem,.der,.jks">
+                    <button type="button" id="btn-pick-eds" class="btn btn-primary">📁 Выбрать файлы .p12 / .cer</button>
+                    <div class="upload-hint">или перетащите файлы сюда (до 50 МБ)</div>
+                </div>
+                <div id="eds-file-list" class="eds-list"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-ghost modal-close" data-close="modal-eds">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модальное окно: Глобальные настройки -->
+    <div id="modal-settings" class="modal-backdrop hidden">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>Настройки сервера</h2>
+                <button type="button" class="btn-icon modal-close" data-close="modal-settings">✕</button>
+            </div>
+            <form id="form-settings" class="modal-body" novalidate>
+                <div class="form-group">
+                    <label for="s-base-url">Внутренний URL сервера (офис)</label>
+                    <input id="s-base-url" type="url" placeholder="https://browser.example.local (пусто = текущий хост)">
+                </div>
+                <div class="form-group">
+                    <label for="s-external-url">Внешний URL сервера (резервный общий — опционально)</label>
+                    <input id="s-external-url" type="url" placeholder="https://browser.example.com (пока пусто)">
+                </div>
+                <hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:4px 0;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <strong style="font-size:13.5px;color:#e2e8f0;">☁️ Cloudflare API — персональные внешние ссылки</strong>
+                    <span id="s-cf-status" class="badge badge-muted">Проверка…</span>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="s-cf-domain">Внешний домен</label>
+                        <input id="s-cf-domain" type="text" placeholder="example.com">
+                    </div>
+                    <div class="form-group">
+                        <label for="s-cf-ip">Внешний IP сервера (A-запись)</label>
+                        <input id="s-cf-ip" type="text" placeholder="Например 185.x.x.x (пока пусто)">
+                    </div>
+                </div>
+                <div class="form-group checkbox-row">
+                    <label class="checkbox-label">
+                        <input id="s-cf-proxied" type="checkbox">
+                        <span>Проксировать через Cloudflare (оранжевое облако — для WebSocket лучше оставить выключенным)</span>
+                    </label>
+                </div>
+                <hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:4px 0;">
+                <div class="form-group">
+                    <label for="s-start-url">Стартовый сайт по умолчанию</label>
+                    <input id="s-start-url" type="url" placeholder="https://egov.kz">
+                </div>
+                <div class="form-row-3">
+                    <div class="form-group">
+                        <label for="s-mem">RAM по умолчанию</label>
+                        <input id="s-mem" type="text" placeholder="2g">
+                    </div>
+                    <div class="form-group">
+                        <label for="s-cpus">CPU по умолчанию</label>
+                        <input id="s-cpus" type="number" step="0.5" min="0.5" max="16">
+                    </div>
+                    <div class="form-group">
+                        <label for="s-shm">SHM по умолчанию</label>
+                        <input id="s-shm" type="text" placeholder="1g">
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group checkbox-row">
+                        <label class="checkbox-label">
+                            <input id="s-autostop" type="checkbox">
+                            <span>Ежедневная авто-остановка всех браузеров</span>
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label for="s-autostop-time">Время остановки (ЧЧ:ММ)</label>
+                        <input id="s-autostop-time" type="time" value="21:00">
+                    </div>
+                </div>
+                <hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:4px 0;">
+                <div class="form-group checkbox-row">
+                    <label class="checkbox-label">
+                        <input id="s-autoupdate" type="checkbox" checked>
+                        <span>Автообновление образа Chrome + NCALayer</span>
+                    </label>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="s-autoupdate-day">День обновления</label>
+                        <select id="s-autoupdate-day" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.18);color:#f1f5f9;border-radius:10px;padding:9px 12px;font-size:13.5px;">
+                            <option value="0">Понедельник</option>
+                            <option value="1">Вторник</option>
+                            <option value="2">Среда</option>
+                            <option value="3">Четверг</option>
+                            <option value="4">Пятница</option>
+                            <option value="5">Суббота</option>
+                            <option value="6">Воскресенье</option>
+                            <option value="daily">Каждый день</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="s-autoupdate-time">Время обновления (ЧЧ:ММ)</label>
+                        <input id="s-autoupdate-time" type="time" value="04:00">
+                    </div>
+                </div>
+                <div class="hint-box" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                    <span id="s-last-update">Последнее обновление: ещё не выполнялось</span>
+                    <div class="actions-group">
+                        <button type="button" id="btn-check-image-update" class="btn btn-sm btn-ghost">🔍 Проверить</button>
+                        <button type="button" id="btn-update-image-now" class="btn btn-sm btn-secondary">⬆ Обновить образ сейчас</button>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-ghost modal-close" data-close="modal-settings">Отмена</button>
+                    <button type="submit" class="btn btn-primary">Сохранить настройки</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Модальное окно: Смена собственного пароля -->
+    <div id="modal-my-password" class="modal-backdrop hidden">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>Смена пароля ({{ admin_user }})</h2>
+                <button type="button" class="btn-icon modal-close" data-close="modal-my-password">✕</button>
+            </div>
+            <form id="form-my-password" class="modal-body">
+                <div class="form-group">
+                    <label for="mp-current">Текущий пароль</label>
+                    <input id="mp-current" type="password" required autocomplete="current-password">
+                </div>
+                <div class="form-group">
+                    <label for="mp-new">Новый пароль (минимум 6 символов)</label>
+                    <input id="mp-new" type="password" required minlength="6" autocomplete="new-password">
+                </div>
+                <div class="form-group">
+                    <label for="mp-confirm">Повторите новый пароль</label>
+                    <input id="mp-confirm" type="password" required minlength="6" autocomplete="new-password">
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-ghost modal-close" data-close="modal-my-password">Отмена</button>
+                    <button type="submit" class="btn btn-primary">Сменить пароль</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Модальное окно: Учётные записи панели (Администраторы и Дежурные) -->
+    <div id="modal-accounts" class="modal-backdrop hidden">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>Учётные записи панели</h2>
+                <button type="button" class="btn-icon modal-close" data-close="modal-accounts">✕</button>
+            </div>
+            <div class="modal-body">
+                <div id="account-created-box" class="hint-box" style="display:none;">
+                    <div id="account-created-text" style="white-space:pre-line;margin-bottom:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></div>
+                    <button type="button" id="btn-copy-acc-creds" class="btn btn-sm btn-primary">📋 Скопировать логин и пароль</button>
+                </div>
+                <div id="accounts-list" class="eds-list"></div>
+                <hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:4px 0;">
+                <form id="form-new-account" class="modal-body" style="padding:0;">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="acc-username">Логин новой учётки</label>
+                            <input id="acc-username" type="text" required placeholder="dezhurny">
+                        </div>
+                        <div class="form-group">
+                            <label for="acc-fullname">Имя / Отдел</label>
+                            <input id="acc-fullname" type="text" placeholder="Дежурный смены">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="acc-role">Роль</label>
+                            <select id="acc-role" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.18);color:#f1f5f9;border-radius:10px;padding:9px 12px;font-size:13.5px;">
+                                <option value="operator">Дежурный (настраиваемые права)</option>
+                                {% if admin_role == 'admin' %}
+                                <option value="admin">Администратор (полный доступ)</option>
+                                {% endif %}
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="acc-password">Пароль</label>
+                            <div class="input-with-btn">
+                                <input id="acc-password" type="text" required minlength="6" placeholder="Пароль">
+                                <button type="button" id="btn-gen-acc-pass" class="btn btn-ghost">🎲</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="acc-new-perms-box" class="form-group" style="margin-top:4px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.18);">
+                        <label style="margin-bottom:6px;">Дополнительные права дежурного (старт / стоп / перезапуск доступны всегда):</label>
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;font-size:13px;">
+                            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-new-perm" value="create_users"> Добавлять пользователей</label>
+                            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-new-perm" value="edit_users"> Редактировать пользователей</label>
+                            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-new-perm" value="delete_users"> Удалять пользователей</label>
+                            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-new-perm" value="manage_eds"> Управлять личными ЭЦП</label>
+                            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-new-perm" value="manage_settings"> Настройки и образ Chrome</label>
+                            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-new-perm" value="manage_accounts"> Управлять учётками панели</label>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-ghost modal-close" data-close="modal-accounts">Закрыть</button>
+                        <button type="submit" class="btn btn-primary">+ Добавить учётку</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модальное окно: Редактирование прав учётной записи панели -->
+    <div id="modal-edit-account" class="modal-backdrop hidden">
+        <div class="modal" style="max-width:520px;">
+            <div class="modal-header">
+                <h2>⚙️ Права учётки: <span id="edit-acc-title"></span></h2>
+                <button type="button" class="btn-icon modal-close" data-close="modal-edit-account">✕</button>
+            </div>
+            <form id="form-edit-account" class="modal-body">
+                <input type="hidden" id="edit-acc-username">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="edit-acc-fullname">Имя / Отдел</label>
+                        <input id="edit-acc-fullname" type="text" placeholder="Дежурный смены">
+                    </div>
+                    <div class="form-group">
+                        <label for="edit-acc-role">Роль</label>
+                        <select id="edit-acc-role" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.18);color:#f1f5f9;border-radius:10px;padding:9px 12px;font-size:13.5px;">
+                            <option value="operator">Дежурный (настраиваемые права)</option>
+                            {% if admin_role == 'admin' %}
+                            <option value="admin">Администратор (полный доступ)</option>
+                            {% endif %}
+                        </select>
+                    </div>
+                </div>
+                <div id="edit-acc-perms-box" class="form-group" style="margin-top:4px;padding:12px 14px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.18);">
+                    <label style="margin-bottom:8px;">Права дежурного (старт / стоп / перезапуск и копирование доступны всегда):</label>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px 14px;font-size:13.5px;">
+                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-edit-perm" value="create_users"> Добавлять пользователей</label>
+                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-edit-perm" value="edit_users"> Редактировать пользователей</label>
+                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-edit-perm" value="delete_users"> Удалять пользователей</label>
+                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-edit-perm" value="manage_eds"> Управлять личными ЭЦП</label>
+                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-edit-perm" value="manage_settings"> Настройки и образ Chrome</label>
+                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" class="js-edit-perm" value="manage_accounts"> Управлять учётками панели</label>
+                    </div>
+                </div>
+                <div id="edit-acc-admin-note" class="hint-box" style="display:none;">
+                    У роли <strong>Администратор</strong> всегда включены все права без ограничений.
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-ghost modal-close" data-close="modal-edit-account">Отмена</button>
+                    <button type="submit" class="btn btn-primary">💾 Сохранить права</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Модальное окно: Сетевые папки ЭЦП и Загрузок (SMB) -->
+    <div id="modal-smb" class="modal-backdrop hidden">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>🔑 Папка ключей ЭЦП (SMB)</h2>
+                <button type="button" class="btn-icon modal-close" data-close="modal-smb">✕</button>
+            </div>
+            <div class="modal-body">
+                <p class="muted-text"><strong>Ключи ЭЦП (общая папка):</strong> видны во всех браузерах в закладке <strong>«Ключи ЭЦП (Общие)»</strong>.</p>
+                <div class="form-group">
+                    <label>Ключи ЭЦП — macOS (Finder → Cmd ⌘ + K → Гость)</label>
+                    <div class="input-with-btn">
+                        <input id="smb-mac-input" type="text" readonly>
+                        <button type="button" id="btn-copy-smb-mac" class="btn btn-ghost">📋 Копия</button>
+                        <a id="btn-open-smb-mac" href="#" class="btn btn-primary">Открыть ↗</a>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>Ключи ЭЦП — Windows (Проводник)</label>
+                    <div class="input-with-btn">
+                        <input id="smb-win-input" type="text" readonly>
+                        <button type="button" id="btn-copy-smb-win" class="btn btn-ghost">📋 Копия</button>
+                    </div>
+                </div>
+                <hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:4px 0;">
+                <p class="muted-text"><strong>Личные папки загрузок (скрытые):</strong> у каждого пользователя своя изолированная сетевая папка <code>dl_&lt;логин&gt;</code> — нажмите кнопку <strong>«📥 Загрузки»</strong> в строке нужного пользователя, чтобы скопировать её адрес.</p>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-ghost modal-close" data-close="modal-smb">Закрыть</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модальное окно: Подтверждение удаления пользователя -->
+    <div id="modal-delete-user" class="modal-backdrop hidden">
+        <div class="modal" style="max-width: 460px;">
+            <div class="modal-header">
+                <h2>🗑 Удалить пользователя</h2>
+                <button type="button" class="btn-icon modal-close" data-close="modal-delete-user">✕</button>
+            </div>
+            <div class="modal-body">
+                <p>Удалить пользователя <strong id="delete-user-name"></strong> и его контейнер Chrome?</p>
+                <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;margin:12px 0;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.2);">
+                    <input id="delete-user-wipe" type="checkbox" style="margin-top:3px;width:16px;height:16px;flex-shrink:0;">
+                    <span>
+                        <strong>Также удалить личный профиль Chrome с диска</strong>
+                        <small style="display:block;color:#94a3b8;margin-top:4px;">Общая папка ключей ЭЦП (<code>keys</code>) и папка загрузок при этом НЕ затрагиваются.</small>
+                    </span>
+                </label>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-ghost modal-close" data-close="modal-delete-user">Отмена</button>
+                    <button type="button" id="btn-confirm-delete-user" class="btn btn-danger">🗑 Удалить</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модальное окно: Журнал посещённых страниц и Блеклист сайтов -->
+    <div id="modal-history" class="modal-backdrop hidden">
+        <div class="modal" style="max-width:980px;width:95vw;">
+            <div class="modal-header">
+                <h2>📜 Журнал страниц и блокировка сайтов</h2>
+                <button type="button" class="btn-icon modal-close" data-close="modal-history">✕</button>
+            </div>
+            <div class="modal-body" style="max-height:80vh;overflow-y:auto;">
+                <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+                    <button type="button" id="tab-btn-history" class="btn btn-primary btn-sm">📜 Журнал посещений</button>
+                    <button type="button" id="tab-btn-blocklist" class="btn btn-ghost btn-sm">🚫 Блеклист (глобальный и по пользователям)</button>
+                </div>
+
+                <!-- Вкладка 1: Журнал посещений -->
+                <div id="tab-panel-history">
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
+                        <select id="hist-user-filter" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.18);color:#f1f5f9;border-radius:10px;padding:8px 12px;font-size:13px;">
+                            <option value="all">Все пользователи</option>
+                        </select>
+                        <input id="hist-search" type="search" placeholder="Поиск по сайту или заголовку…" style="flex:1;min-width:200px;background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.18);color:#f1f5f9;border-radius:10px;padding:8px 12px;font-size:13px;">
+                        <button type="button" id="btn-reload-history" class="btn btn-ghost btn-sm">↻ Обновить</button>
+                    </div>
+                    <div style="overflow-x:auto;border:1px solid rgba(148,163,184,0.15);border-radius:10px;">
+                        <table class="users-table" style="font-size:12.5px;">
+                            <thead>
+                                <tr>
+                                    <th>Время</th>
+                                    <th>Пользователь</th>
+                                    <th>Страница / Домен</th>
+                                    <th>Блокировка</th>
+                                </tr>
+                            </thead>
+                            <tbody id="history-tbody">
+                                <tr><td colspan="4" class="muted-text" style="text-align:center;padding:18px;">Загрузка журнала…</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- Вкладка 2: Блеклист (Глобальный и Персональный) -->
+                <div id="tab-panel-blocklist" style="display:none;">
+                    <div class="hint-box" style="margin-bottom:12px;">
+                        Блокировка работает через официальную политику Google Chrome (<code>URLBlocklist</code>) и применяется <strong>на лету за 2–3 секунды</strong> без перезапуска браузеров. Указывайте домены по одному на строку (например: <code>youtube.com</code> — автоматически блокирует и <code>www.youtube.com</code>).
+                    </div>
+                    <div class="form-row" style="align-items:flex-start;">
+                        <div class="form-group">
+                            <label for="bl-global-text">🌐 Глобальный блеклист (для ВСЕХ пользователей)</label>
+                            <textarea id="bl-global-text" rows="9" placeholder="youtube.com&#10;youtu.be&#10;tiktok.com&#10;twitch.tv&#10;instagram.com" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.2);color:#f1f5f9;border-radius:10px;padding:10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;"></textarea>
+                            <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+                                <button type="button" id="btn-bl-preset-media" class="btn btn-ghost btn-sm">+ Шаблон (YouTube / соцсети)</button>
+                                <button type="button" id="btn-save-bl-global" class="btn btn-primary btn-sm">💾 Сохранить глобальный</button>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="bl-user-select">👤 Персональный блеклист пользователя</label>
+                            <select id="bl-user-select" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.18);color:#f1f5f9;border-radius:10px;padding:8px 12px;font-size:13px;margin-bottom:8px;"></select>
+                            <textarea id="bl-user-text" rows="7" placeholder="Домены, заблокированные только для выбранного пользователя…" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.2);color:#f1f5f9;border-radius:10px;padding:10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;"></textarea>
+                            <div style="display:flex;gap:8px;margin-top:8px;">
+                                <button type="button" id="btn-save-bl-user" class="btn btn-secondary btn-sm">💾 Сохранить для пользователя</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-ghost modal-close" data-close="modal-history">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast-container" class="toast-container"></div>
+
+    <script>window.CHROME_REMOTE_ROLE = "{{ admin_role }}"; window.CHROME_REMOTE_USER = "{{ admin_user }}"; window.CHROME_REMOTE_PERMS = {{ admin_perms | tojson }};</script>
+    <script src="/admin/static/app.js?v=20261228i"></script>
+</body>
+</html>

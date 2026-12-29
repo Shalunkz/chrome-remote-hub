@@ -1,0 +1,564 @@
+import json
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from config import Config
+
+_db_lock = threading.RLock()
+
+ALL_PERMISSIONS = (
+    "create_users",
+    "edit_users",
+    "delete_users",
+    "manage_eds",
+    "manage_settings",
+    "manage_accounts",
+)
+
+
+def normalize_permissions(role: str, raw: Any = None) -> Dict[str, bool]:
+    if role == "admin":
+        return {p: True for p in ALL_PERMISSIONS}
+    parsed: Dict[str, Any] = {}
+    if isinstance(raw, str) and raw.strip():
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                parsed = obj
+        except Exception:
+            parsed = {}
+    elif isinstance(raw, dict):
+        parsed = raw
+    return {p: bool(parsed.get(p, False)) for p in ALL_PERMISSIONS}
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def get_conn() -> sqlite3.Connection:
+    Config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(Config.DB_PATH), check_same_thread=False, timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    return conn
+
+
+def init_db() -> None:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT UNIQUE NOT NULL,
+                    full_name TEXT NOT NULL DEFAULT '',
+                    password TEXT NOT NULL,
+                    start_url TEXT NOT NULL DEFAULT 'https://egov.kz',
+                    mem_limit TEXT NOT NULL DEFAULT '2g',
+                    cpus REAL NOT NULL DEFAULT 2.0,
+                    shm_size TEXT NOT NULL DEFAULT '1g',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS admin_accounts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    plain_password TEXT NOT NULL DEFAULT '',
+                    role TEXT NOT NULL DEFAULT 'operator',
+                    full_name TEXT NOT NULL DEFAULT '',
+                    permissions TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            # Мягкая миграция для уже существующей таблицы admin_accounts
+            cols = [
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(admin_accounts)").fetchall()
+            ]
+            if "plain_password" not in cols:
+                conn.execute(
+                    "ALTER TABLE admin_accounts ADD COLUMN plain_password TEXT NOT NULL DEFAULT ''"
+                )
+            if "permissions" not in cols:
+                conn.execute(
+                    "ALTER TABLE admin_accounts ADD COLUMN permissions TEXT NOT NULL DEFAULT '{}'"
+                )
+            # Мягкая миграция таблицы users для персонального блеклиста сайтов
+            u_cols = [
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(users)").fetchall()
+            ]
+            if "blocked_urls" not in u_cols:
+                conn.execute(
+                    "ALTER TABLE users ADD COLUMN blocked_urls TEXT NOT NULL DEFAULT ''"
+                )
+            if "expires_at" not in u_cols:
+                conn.execute(
+                    "ALTER TABLE users ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''"
+                )
+            if "external_enabled" not in u_cols:
+                conn.execute(
+                    "ALTER TABLE users ADD COLUMN external_enabled INTEGER NOT NULL DEFAULT 0"
+                )
+            if "external_host" not in u_cols:
+                conn.execute(
+                    "ALTER TABLE users ADD COLUMN external_host TEXT NOT NULL DEFAULT ''"
+                )
+            if "cf_record_id" not in u_cols:
+                conn.execute(
+                    "ALTER TABLE users ADD COLUMN cf_record_id TEXT NOT NULL DEFAULT ''"
+                )
+            # Создаём главного администратора из .env, если таблица учёток ещё пуста
+            cnt = conn.execute("SELECT COUNT(*) AS c FROM admin_accounts").fetchone()["c"]
+            if cnt == 0:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO admin_accounts
+                        (username, password_hash, plain_password, role, full_name, created_at)
+                    VALUES (?, ?, ?, 'admin', 'Главный администратор', ?)
+                    """,
+                    (
+                        Config.ADMIN_USERNAME,
+                        generate_password_hash(Config.ADMIN_PASSWORD),
+                        Config.ADMIN_PASSWORD,
+                        _utc_now_iso(),
+                    ),
+                )
+            else:
+                # Заполняем plain_password для admin из .env, если пароль ещё не менялся
+                row_adm = conn.execute(
+                    "SELECT password_hash, plain_password FROM admin_accounts WHERE username = ?",
+                    (Config.ADMIN_USERNAME,),
+                ).fetchone()
+                if (
+                    row_adm
+                    and not row_adm["plain_password"]
+                    and check_password_hash(row_adm["password_hash"], Config.ADMIN_PASSWORD)
+                ):
+                    conn.execute(
+                        "UPDATE admin_accounts SET plain_password = ? WHERE username = ?",
+                        (Config.ADMIN_PASSWORD, Config.ADMIN_USERNAME),
+                    )
+            defaults = {
+                "public_base_url": Config.PUBLIC_BASE_URL,
+                "default_start_url": Config.DEFAULT_START_URL,
+                "default_mem_limit": Config.DEFAULT_MEM_LIMIT,
+                "default_cpus": str(Config.DEFAULT_CPUS),
+                "default_shm_size": Config.DEFAULT_SHM_SIZE,
+                "auto_stop_enabled": "false",
+                "auto_stop_time": "21:00",
+                "auto_update_enabled": "true",
+                "auto_update_day": "0",
+                "auto_update_time": "04:00",
+                "last_update_at": "",
+                "last_update_status": "",
+                "blocked_urls": "",
+                "external_base_url": "",
+                "cf_domain": "example.com",
+                "cf_external_ip": "",
+                "cf_proxied": "false",
+            }
+            for k, v in defaults.items():
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                    (k, v),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def parse_blocked_urls(raw: Any) -> List[str]:
+    if isinstance(raw, list):
+        items = raw
+    else:
+        items = str(raw or "").replace(",", "\n").splitlines()
+    seen = set()
+    result: List[str] = []
+    for item in items:
+        s = str(item or "").strip().lower()
+        if not s or s.startswith("#"):
+            continue
+        # Убираем лишние пробелы
+        s = s.split()[0]
+        if s not in seen:
+            seen.add(s)
+            result.append(s)
+    return result
+
+
+def update_user_blocked_urls(username: str, urls: List[str]) -> List[str]:
+    cleaned = parse_blocked_urls(urls)
+    now = _utc_now_iso()
+    with _db_lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "UPDATE users SET blocked_urls = ?, updated_at = ? WHERE username = ?",
+                ("\n".join(cleaned), now, username.strip()),
+            )
+            conn.commit()
+            return cleaned
+        finally:
+            conn.close()
+
+
+def update_user_external(
+    username: str,
+    external_enabled: bool,
+    external_host: str = "",
+    cf_record_id: str = "",
+) -> Optional[Dict[str, Any]]:
+    now = _utc_now_iso()
+    with _db_lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                UPDATE users
+                SET external_enabled = ?,
+                    external_host = ?,
+                    cf_record_id = ?,
+                    updated_at = ?
+                WHERE username = ?
+                """,
+                (
+                    1 if external_enabled else 0,
+                    external_host.strip(),
+                    cf_record_id.strip(),
+                    now,
+                    username.strip(),
+                ),
+            )
+            conn.commit()
+            return get_user(username)
+        finally:
+            conn.close()
+
+
+def list_users() -> List[Dict[str, Any]]:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM users ORDER BY id ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def get_user(username: str) -> Optional[Dict[str, Any]]:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            row = conn.execute(
+                "SELECT * FROM users WHERE username = ?", (username,)
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def create_user(
+    username: str,
+    full_name: str,
+    password: str,
+    start_url: str,
+    mem_limit: str,
+    cpus: float,
+    shm_size: str,
+    expires_at: str = "",
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _db_lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO users
+                    (username, full_name, password, start_url, mem_limit, cpus, shm_size, expires_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    username,
+                    full_name,
+                    password,
+                    start_url,
+                    mem_limit,
+                    cpus,
+                    shm_size,
+                    (expires_at or "").strip(),
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+            return get_user(username)  # type: ignore[return-value]
+        finally:
+            conn.close()
+
+
+def update_user(
+    username: str,
+    full_name: Optional[str] = None,
+    password: Optional[str] = None,
+    start_url: Optional[str] = None,
+    mem_limit: Optional[str] = None,
+    cpus: Optional[float] = None,
+    shm_size: Optional[str] = None,
+    expires_at: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    existing = get_user(username)
+    if not existing:
+        return None
+    now = _utc_now_iso()
+    with _db_lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                UPDATE users
+                SET full_name = ?,
+                    password = ?,
+                    start_url = ?,
+                    mem_limit = ?,
+                    cpus = ?,
+                    shm_size = ?,
+                    expires_at = ?,
+                    updated_at = ?
+                WHERE username = ?
+                """,
+                (
+                    full_name if full_name is not None else existing["full_name"],
+                    password if password is not None else existing["password"],
+                    start_url if start_url is not None else existing["start_url"],
+                    mem_limit if mem_limit is not None else existing["mem_limit"],
+                    cpus if cpus is not None else existing["cpus"],
+                    shm_size if shm_size is not None else existing["shm_size"],
+                    expires_at.strip() if expires_at is not None else existing.get("expires_at", ""),
+                    now,
+                    username,
+                ),
+            )
+            conn.commit()
+            return get_user(username)
+        finally:
+            conn.close()
+
+
+def delete_user(username: str) -> bool:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("DELETE FROM users WHERE username = ?", (username,))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def get_settings() -> Dict[str, str]:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            return {r["key"]: r["value"] for r in rows}
+        finally:
+            conn.close()
+
+
+def update_settings(updates: Dict[str, str]) -> Dict[str, str]:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            for k, v in updates.items():
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (k, str(v)),
+                )
+            conn.commit()
+            return get_settings()
+        finally:
+            conn.close()
+
+
+# ---------- Учётные записи панели (Администратор / Дежурный) ----------
+
+def verify_account(username: str, password: str) -> Optional[Dict[str, Any]]:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            row = conn.execute(
+                "SELECT id, username, password_hash, role, full_name, permissions, created_at "
+                "FROM admin_accounts WHERE username = ?",
+                (username.strip(),),
+            ).fetchone()
+            if not row:
+                return None
+            if not check_password_hash(row["password_hash"], password):
+                return None
+            return {
+                "id": row["id"],
+                "username": row["username"],
+                "role": row["role"],
+                "full_name": row["full_name"],
+                "permissions": normalize_permissions(row["role"], row["permissions"]),
+                "created_at": row["created_at"],
+            }
+        finally:
+            conn.close()
+
+
+def get_account(username: str) -> Optional[Dict[str, Any]]:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            row = conn.execute(
+                "SELECT id, username, role, full_name, permissions, created_at "
+                "FROM admin_accounts WHERE username = ?",
+                (username.strip(),),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["permissions"] = normalize_permissions(d["role"], d.get("permissions"))
+            return d
+        finally:
+            conn.close()
+
+
+def list_accounts() -> List[Dict[str, Any]]:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT id, username, plain_password AS password, role, full_name, permissions, created_at "
+                "FROM admin_accounts ORDER BY id ASC"
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["permissions"] = normalize_permissions(d["role"], d.get("permissions"))
+                out.append(d)
+            return out
+        finally:
+            conn.close()
+
+
+def create_account(
+    username: str,
+    password: str,
+    role: str = "operator",
+    full_name: str = "",
+    permissions: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    perms_norm = normalize_permissions(role, permissions)
+    with _db_lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO admin_accounts
+                    (username, password_hash, plain_password, role, full_name, permissions, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    username.strip(),
+                    generate_password_hash(password),
+                    password,
+                    role,
+                    full_name.strip(),
+                    json.dumps(perms_norm),
+                    now,
+                ),
+            )
+            conn.commit()
+            return get_account(username)  # type: ignore[return-value]
+        finally:
+            conn.close()
+
+
+def update_account(
+    username: str,
+    role: Optional[str] = None,
+    full_name: Optional[str] = None,
+    permissions: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    with _db_lock:
+        existing = get_account(username)
+        if not existing:
+            return None
+        new_role = role if role is not None else existing["role"]
+        new_full_name = full_name.strip() if full_name is not None else existing["full_name"]
+        new_perms = normalize_permissions(
+            new_role,
+            permissions if permissions is not None else existing["permissions"],
+        )
+        conn = get_conn()
+        try:
+            conn.execute(
+                "UPDATE admin_accounts SET role = ?, full_name = ?, permissions = ? WHERE username = ?",
+                (new_role, new_full_name, json.dumps(new_perms), username.strip()),
+            )
+            conn.commit()
+            return get_account(username)
+        finally:
+            conn.close()
+
+
+def update_account_password(username: str, new_password: str) -> bool:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "UPDATE admin_accounts SET password_hash = ?, plain_password = ? WHERE username = ?",
+                (generate_password_hash(new_password), new_password, username.strip()),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def count_admins() -> int:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM admin_accounts WHERE role = 'admin'"
+            ).fetchone()
+            return int(row["c"])
+        finally:
+            conn.close()
+
+
+def delete_account(username: str) -> bool:
+    with _db_lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "DELETE FROM admin_accounts WHERE username = ?",
+                (username.strip(),),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
