@@ -317,6 +317,30 @@
                     </label>
                 </div>
                 <hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:4px 0;">
+                <strong style="font-size:13.5px;color:#e2e8f0;">🔖 Панель закладок Chrome (для всех действующих и новых контейнеров)</strong>
+                <div class="form-group checkbox-row">
+                    <label class="checkbox-label">
+                        <input id="s-bookmark-bar" type="checkbox">
+                        <span>Всегда отображать панель закладок в браузере</span>
+                    </label>
+                </div>
+                <div class="form-group">
+                    <label for="s-managed-bookmarks">Закладки (по одной на строку: <code>Название | https://сайт</code>)</label>
+                    <textarea id="s-managed-bookmarks" rows="3" placeholder="eGov | https://egov.kz&#10;Почта | https://mail.example.com" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.2);color:#f1f5f9;border-radius:10px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;"></textarea>
+                </div>
+                <hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:4px 0;">
+                <strong style="font-size:13.5px;color:#e2e8f0;">🛡️ Белый список сайтов (доступ ТОЛЬКО на эти адреса)</strong>
+                <div class="form-group checkbox-row">
+                    <label class="checkbox-label">
+                        <input id="s-whitelist-default" type="checkbox">
+                        <span>Включать режим белого списка по умолчанию для всех новых пользователей</span>
+                    </label>
+                </div>
+                <div class="form-group">
+                    <label for="s-allowed-urls">Разрешённые домены / адреса (по одному на строку, NCALayer 127.0.0.1 и закладки разрешаются автоматически)</label>
+                    <textarea id="s-allowed-urls" rows="4" placeholder="egov.kz&#10;pki.gov.kz&#10;esf.gov.kz" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.2);color:#f1f5f9;border-radius:10px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;"></textarea>
+                </div>
+                <hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:4px 0;">
                 <div class="form-group">
                     <label for="s-start-url">Стартовый сайт по умолчанию</label>
                     <input id="s-start-url" type="url" placeholder="https://egov.kz">
@@ -700,6 +724,6 @@
     <div id="toast-container" class="toast-container"></div>
 
     <script>window.CHROME_REMOTE_ROLE = "{{ admin_role }}"; window.CHROME_REMOTE_USER = "{{ admin_user }}"; window.CHROME_REMOTE_PERMS = {{ admin_perms | tojson }};</script>
-    <script src="/admin/static/app.js?v=20261229d"></script>
+    <script src="/admin/static/app.js?v=20261229e"></script>
 </body>
 </html>

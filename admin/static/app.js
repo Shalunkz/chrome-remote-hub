@@ -241,6 +241,16 @@
             } else if (isDevLockOn) {
                 devLockHtml = '<div style="font-size:11px;color:#86efac;margin-top:3px;">🔒 Привязано к устройству</div>';
             }
+            var isWlOn = !!u.whitelist_enabled;
+            var wlHtml = hasPerm("edit_users")
+                ? '<div style="margin-top:4px;">' +
+                    '<label class="ext-toggle-label' + (isWlOn ? " is-on" : "") + '" title="При включении пользователь может открывать ТОЛЬКО сайты из белого списка (и закладки)">' +
+                        '<input type="checkbox" class="ext-toggle-input js-wl-toggle" data-user="' + escapeHtml(u.username) + '"' + (isWlOn ? " checked" : "") + ">" +
+                        '<span class="ext-toggle-slider"></span>' +
+                        "<span>🛡️ Белый список</span>" +
+                    "</label>" +
+                  "</div>"
+                : (isWlOn ? '<div style="font-size:11px;color:#93c5fd;margin-top:3px;">🛡️ Только белый список</div>' : "");
             return (
                 "<tr>" +
                     "<td>" +
@@ -249,6 +259,7 @@
                         expBadge +
                         extSwitchHtml +
                         devLockHtml +
+                        wlHtml +
                     "</td>" +
                     "<td>" + statusBadge(u.status, u.username) + "</td>" +
                     "<td>" + formatLastLogin(u) + "</td>" +
@@ -826,6 +837,10 @@
                 $("s-cf-status").textContent = "API не настроен (.env)";
             }
         }
+        if ($("s-bookmark-bar")) $("s-bookmark-bar").checked = state.settings.bookmark_bar_enabled !== "false";
+        if ($("s-managed-bookmarks")) $("s-managed-bookmarks").value = state.settings.managed_bookmarks || "";
+        if ($("s-whitelist-default")) $("s-whitelist-default").checked = state.settings.whitelist_default_new !== "false";
+        if ($("s-allowed-urls")) $("s-allowed-urls").value = state.settings.allowed_urls || "";
         $("s-start-url").value = state.settings.default_start_url || "";
         $("s-mem").value = state.settings.default_mem_limit || "2g";
         $("s-cpus").value = state.settings.default_cpus || "2.0";
@@ -855,6 +870,10 @@
                     cf_domain: $("s-cf-domain") ? $("s-cf-domain").value.trim() : "example.com",
                     cf_external_ip: $("s-cf-ip") ? $("s-cf-ip").value.trim() : "",
                     cf_proxied: ($("s-cf-proxied") && $("s-cf-proxied").checked) ? "true" : "false",
+                    bookmark_bar_enabled: ($("s-bookmark-bar") && $("s-bookmark-bar").checked) ? "true" : "false",
+                    managed_bookmarks: $("s-managed-bookmarks") ? $("s-managed-bookmarks").value : "",
+                    whitelist_default_new: ($("s-whitelist-default") && $("s-whitelist-default").checked) ? "true" : "false",
+                    allowed_urls: $("s-allowed-urls") ? $("s-allowed-urls").value : "",
                     default_start_url: $("s-start-url").value.trim(),
                     default_mem_limit: $("s-mem").value.trim(),
                     default_cpus: $("s-cpus").value.trim(),
@@ -1697,8 +1716,36 @@
             });
         }
 
-        // Делегирование событий для переключателя привязки устройства, сброса и привязки из журнала
+        // Делегирование событий для переключателей привязки устройства и белого списка сайтов
         document.addEventListener("change", async function (e) {
+            var wlChk = e.target.closest ? e.target.closest(".js-wl-toggle") : null;
+            if (wlChk) {
+                var wUser = wlChk.getAttribute("data-user");
+                var wEnabled = !!wlChk.checked;
+                wlChk.disabled = true;
+                try {
+                    await apiFetch("/admin/api/users/" + encodeURIComponent(wUser) + "/whitelist", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ enabled: wEnabled }),
+                    });
+                    state.users.forEach(function (u) {
+                        if (u.username === wUser) u.whitelist_enabled = wEnabled ? 1 : 0;
+                    });
+                    renderUsers();
+                    showToast(wEnabled
+                        ? ("Белый список сайтов включён для " + wUser + " (применится за 2–3 сек)")
+                        : ("Белый список сайтов отключён для " + wUser));
+                    await loadOverview();
+                } catch (err) {
+                    wlChk.checked = !wEnabled;
+                    showToast("Ошибка: " + err.message, true);
+                } finally {
+                    wlChk.disabled = false;
+                }
+                return;
+            }
+
             var chk = e.target.closest ? e.target.closest(".js-dev-lock") : null;
             if (!chk) return;
             var uname = chk.getAttribute("data-user");
@@ -1716,13 +1763,13 @@
                     }
                 });
                 renderUsers();
-                toast(enabled
+                showToast(enabled
                     ? ("Привязка к устройству включена для " + uname)
-                    : ("Привязка к устройству отключена для " + uname), "success");
+                    : ("Привязка к устройству отключена для " + uname));
                 await loadOverview();
             } catch (err) {
                 chk.checked = !enabled;
-                toast("Ошибка: " + err.message, "error");
+                showToast("Ошибка: " + err.message, true);
             } finally {
                 chk.disabled = false;
             }
@@ -1736,10 +1783,10 @@
                 resetBtn.disabled = true;
                 try {
                     await apiFetch("/admin/api/users/" + encodeURIComponent(uname) + "/device-reset", { method: "POST" });
-                    toast("Привязка устройства сброшена для " + uname, "success");
+                    showToast("Привязка устройства сброшена для " + uname);
                     await loadOverview();
                 } catch (err) {
-                    toast("Ошибка: " + err.message, "error");
+                    showToast("Ошибка: " + err.message, true);
                 } finally {
                     resetBtn.disabled = false;
                 }
@@ -1765,11 +1812,11 @@
                             mac: bindBtn.getAttribute("data-mac"),
                         }),
                     });
-                    toast("Устройство " + bDevId + " привязано к " + bUser, "success");
+                    showToast("Устройство " + bDevId + " привязано к " + bUser);
                     await loadOverview();
                     await loadConnectionsModal();
                 } catch (err) {
-                    toast("Ошибка: " + err.message, "error");
+                    showToast("Ошибка: " + err.message, true);
                 } finally {
                     bindBtn.disabled = false;
                 }

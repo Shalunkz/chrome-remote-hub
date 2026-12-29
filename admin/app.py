@@ -481,6 +481,7 @@ def api_create_user() -> Any:
             except Exception:
                 db.delete_user(username)
                 raise
+        _sync_user_policy_now(user)
         dm.create_or_recreate_container(user, start=auto_start)
         dm.sync_samba_user_shares(db.list_users())
         user["access_url"] = f"{_public_base_url()}/{username}/"
@@ -538,6 +539,7 @@ def api_batch_create_users() -> Any:
                 cpus=cpus,
                 shm_size=shm_size,
             )
+            _sync_user_policy_now(user)
             dm.create_or_recreate_container(user, start=auto_start)
             user["access_url"] = f"{base_url}/{uname}/"
             created.append(user)
@@ -910,6 +912,10 @@ def api_settings() -> Any:
         "auto_update_enabled",
         "auto_update_day",
         "auto_update_time",
+        "bookmark_bar_enabled",
+        "managed_bookmarks",
+        "allowed_urls",
+        "whitelist_default_new",
     }
     updates: Dict[str, str] = {}
     for k in allowed_keys:
@@ -918,7 +924,10 @@ def api_settings() -> Any:
             if k in ("public_base_url", "external_base_url"):
                 val = val.rstrip("/")
             updates[k] = val
-    return jsonify({"ok": True, "settings": db.update_settings(updates)})
+    new_settings = db.update_settings(updates)
+    if any(k in updates for k in ("bookmark_bar_enabled", "managed_bookmarks", "allowed_urls")):
+        _sync_all_policies_now(new_settings)
+    return jsonify({"ok": True, "settings": new_settings})
 
 
 # ---------- Смена пароля и учётные записи панели (Админ / Дежурный) ----------
@@ -1210,7 +1219,14 @@ def api_blocklist() -> Any:
         else:
             new_list = db.parse_blocked_urls(data.get("urls", ""))
         db.update_settings({"blocked_urls": "\n".join(new_list)})
-        dm.sync_all_chrome_policies(users, new_list, db.parse_blocked_urls)
+        dm.sync_all_chrome_policies(
+            users,
+            new_list,
+            db.parse_blocked_urls,
+            global_allowed=db.parse_blocked_urls(db.get_settings().get("allowed_urls", "")),
+            bookmark_bar_enabled=db.get_settings().get("bookmark_bar_enabled", "true") == "true",
+            managed_bookmarks=db.parse_managed_bookmarks(db.get_settings().get("managed_bookmarks", "")),
+        )
         global_blocked = new_list
     else:
         u = db.get_user(scope)
@@ -1226,7 +1242,18 @@ def api_blocklist() -> Any:
         else:
             new_u = db.parse_blocked_urls(data.get("urls", ""))
         db.update_user_blocked_urls(scope, new_u)
-        dm.sync_chrome_policy(scope, global_blocked, new_u)
+        u_obj = db.get_user(scope) or {}
+        st = db.get_settings()
+        dm.sync_chrome_policy(
+            scope,
+            global_blocked,
+            new_u,
+            whitelist_enabled=bool(u_obj.get("whitelist_enabled")),
+            global_allowed=db.parse_blocked_urls(st.get("allowed_urls", "")),
+            user_allowed=db.parse_blocked_urls(u_obj.get("allowed_urls", "")),
+            bookmark_bar_enabled=st.get("bookmark_bar_enabled", "true") == "true",
+            managed_bookmarks=db.parse_managed_bookmarks(st.get("managed_bookmarks", "")),
+        )
 
     refreshed_users = db.list_users()
     return jsonify(
@@ -1559,6 +1586,47 @@ def api_user_device_bind(username: str) -> Any:
     return jsonify({"ok": True, "user": updated})
 
 
+def _sync_all_policies_now(settings: Optional[Dict[str, str]] = None) -> None:
+    st = settings or db.get_settings()
+    users = db.list_users()
+    dm.sync_all_chrome_policies(
+        users,
+        db.parse_blocked_urls(st.get("blocked_urls", "")),
+        db.parse_blocked_urls,
+        global_allowed=db.parse_blocked_urls(st.get("allowed_urls", "")),
+        bookmark_bar_enabled=st.get("bookmark_bar_enabled", "true") == "true",
+        managed_bookmarks=db.parse_managed_bookmarks(st.get("managed_bookmarks", "")),
+    )
+
+
+def _sync_user_policy_now(user: Dict[str, Any]) -> None:
+    st = db.get_settings()
+    dm.sync_chrome_policy(
+        user["username"],
+        db.parse_blocked_urls(st.get("blocked_urls", "")),
+        db.parse_blocked_urls(user.get("blocked_urls", "")),
+        whitelist_enabled=bool(user.get("whitelist_enabled")),
+        global_allowed=db.parse_blocked_urls(st.get("allowed_urls", "")),
+        user_allowed=db.parse_blocked_urls(user.get("allowed_urls", "")),
+        bookmark_bar_enabled=st.get("bookmark_bar_enabled", "true") == "true",
+        managed_bookmarks=db.parse_managed_bookmarks(st.get("managed_bookmarks", "")),
+    )
+
+
+@app.route("/admin/api/users/<username>/whitelist", methods=["POST"])
+@perm_required("edit_users")
+def api_user_whitelist(username: str) -> Any:
+    user = db.get_user(username)
+    if not user:
+        return jsonify({"error": "Пользователь не найден"}), 404
+    data = request.get_json(force=True, silent=True) or {}
+    enabled = bool(data.get("enabled"))
+    updated = db.set_user_whitelist(username, enabled)
+    if updated:
+        _sync_user_policy_now(updated)
+    return jsonify({"ok": True, "user": updated})
+
+
 @app.route("/admin/api/connections", methods=["GET"])
 @login_required
 def api_connections() -> Any:
@@ -1658,8 +1726,7 @@ def bootstrap() -> None:
     try:
         users = db.list_users()
         dm.sync_all_nginx_routes(users)
-        global_blocked = db.parse_blocked_urls(db.get_settings().get("blocked_urls", ""))
-        dm.sync_all_chrome_policies(users, global_blocked, db.parse_blocked_urls)
+        _sync_all_policies_now()
         _sync_last_logins_from_nginx()
     except Exception as exc:
         logger.warning("Initial sync skipped: %s", exc)

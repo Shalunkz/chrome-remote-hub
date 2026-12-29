@@ -701,13 +701,18 @@ server {{
         return pdir / f"{username}.json"
 
     @staticmethod
-    def build_chrome_policy(global_blocked: List[str], user_blocked: List[str]) -> Dict[str, Any]:
+    def _expand_url_patterns(raw_list: List[str]) -> List[str]:
         entries: List[str] = []
         seen = set()
-        for raw in list(global_blocked) + list(user_blocked):
+        for raw in raw_list:
             item = str(raw or "").strip().lower()
             if not item:
                 continue
+            # Если передан полный URL (https://example.com/path), извлекаем хост
+            if "://" in item:
+                host = (urlparse(item).hostname or "").strip().lower()
+                if host:
+                    item = host
             candidates = [item]
             if "://" not in item and "/" not in item and not item.startswith("*."):
                 candidates.append(f"*.{item}")
@@ -715,9 +720,47 @@ server {{
                 if c not in seen:
                     seen.add(c)
                     entries.append(c)
-        policy: Dict[str, Any] = {"RestoreOnStartup": 1}
-        if entries:
-            policy["URLBlocklist"] = entries
+        return entries
+
+    @classmethod
+    def build_chrome_policy(
+        cls,
+        global_blocked: List[str],
+        user_blocked: List[str],
+        whitelist_enabled: bool = False,
+        global_allowed: Optional[List[str]] = None,
+        user_allowed: Optional[List[str]] = None,
+        bookmark_bar_enabled: bool = True,
+        managed_bookmarks: Optional[List[Dict[str, str]]] = None,
+    ) -> Dict[str, Any]:
+        policy: Dict[str, Any] = {
+            "RestoreOnStartup": 1,
+            "BookmarkBarEnabled": bool(bookmark_bar_enabled),
+        }
+        if managed_bookmarks:
+            policy["ManagedBookmarks"] = [{"toplevel_name": "Закладки"}] + [
+                {"name": b["name"], "url": b["url"]} for b in managed_bookmarks if b.get("url")
+            ]
+
+        if whitelist_enabled:
+            base_allow = ["127.0.0.1", "localhost", "chrome://*", "chrome-extension://*"]
+            bm_urls = [b.get("url", "") for b in (managed_bookmarks or []) if b.get("url")]
+            allow_entries = base_allow + cls._expand_url_patterns(
+                list(global_allowed or []) + list(user_allowed or []) + bm_urls
+            )
+            # Дедупликация с сохранением порядка
+            dedup: List[str] = []
+            seen_a = set()
+            for a in allow_entries:
+                if a not in seen_a:
+                    seen_a.add(a)
+                    dedup.append(a)
+            policy["URLBlocklist"] = ["*"]
+            policy["URLAllowlist"] = dedup
+        else:
+            entries = cls._expand_url_patterns(list(global_blocked) + list(user_blocked))
+            if entries:
+                policy["URLBlocklist"] = entries
         return policy
 
     def write_chrome_policy_file(
@@ -725,8 +768,21 @@ server {{
         username: str,
         global_blocked: List[str],
         user_blocked: List[str],
+        whitelist_enabled: bool = False,
+        global_allowed: Optional[List[str]] = None,
+        user_allowed: Optional[List[str]] = None,
+        bookmark_bar_enabled: bool = True,
+        managed_bookmarks: Optional[List[Dict[str, str]]] = None,
     ) -> str:
-        policy = self.build_chrome_policy(global_blocked, user_blocked)
+        policy = self.build_chrome_policy(
+            global_blocked=global_blocked,
+            user_blocked=user_blocked,
+            whitelist_enabled=whitelist_enabled,
+            global_allowed=global_allowed,
+            user_allowed=user_allowed,
+            bookmark_bar_enabled=bookmark_bar_enabled,
+            managed_bookmarks=managed_bookmarks,
+        )
         content = json.dumps(policy, ensure_ascii=False, indent=2) + "\n"
         self.policy_file_path(username).write_text(content, encoding="utf-8")
         return content
@@ -736,8 +792,22 @@ server {{
         username: str,
         global_blocked: List[str],
         user_blocked: List[str],
+        whitelist_enabled: bool = False,
+        global_allowed: Optional[List[str]] = None,
+        user_allowed: Optional[List[str]] = None,
+        bookmark_bar_enabled: bool = True,
+        managed_bookmarks: Optional[List[Dict[str, str]]] = None,
     ) -> None:
-        content = self.write_chrome_policy_file(username, global_blocked, user_blocked)
+        content = self.write_chrome_policy_file(
+            username=username,
+            global_blocked=global_blocked,
+            user_blocked=user_blocked,
+            whitelist_enabled=whitelist_enabled,
+            global_allowed=global_allowed,
+            user_allowed=user_allowed,
+            bookmark_bar_enabled=bookmark_bar_enabled,
+            managed_bookmarks=managed_bookmarks,
+        )
         cname = self.container_name(username)
         try:
             c = self.client.containers.get(cname)
@@ -767,11 +837,24 @@ server {{
         users: List[Dict[str, Any]],
         global_blocked: List[str],
         parse_fn: Any,
+        global_allowed: Optional[List[str]] = None,
+        bookmark_bar_enabled: bool = True,
+        managed_bookmarks: Optional[List[Dict[str, str]]] = None,
     ) -> None:
         for u in users:
             uname = u["username"]
             u_blocked = parse_fn(u.get("blocked_urls", ""))
-            self.sync_chrome_policy(uname, global_blocked, u_blocked)
+            u_allowed = parse_fn(u.get("allowed_urls", ""))
+            self.sync_chrome_policy(
+                uname,
+                global_blocked,
+                u_blocked,
+                whitelist_enabled=bool(u.get("whitelist_enabled")),
+                global_allowed=global_allowed,
+                user_allowed=u_allowed,
+                bookmark_bar_enabled=bookmark_bar_enabled,
+                managed_bookmarks=managed_bookmarks,
+            )
 
     def read_user_history(self, username: str, limit: int = 150) -> List[Dict[str, Any]]:
         hist_path = self.user_data_dir(username) / ".config" / "google-chrome" / "Default" / "History"

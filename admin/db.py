@@ -159,6 +159,8 @@ def init_db() -> None:
                 ("bound_device_country", "TEXT NOT NULL DEFAULT ''"),
                 ("bound_device_mac", "TEXT NOT NULL DEFAULT ''"),
                 ("bound_device_at", "TEXT NOT NULL DEFAULT ''"),
+                ("whitelist_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                ("allowed_urls", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col_name not in u_cols:
                     conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
@@ -211,6 +213,10 @@ def init_db() -> None:
                 "cf_domain": "example.com",
                 "cf_external_ip": "",
                 "cf_proxied": "false",
+                "bookmark_bar_enabled": "true",
+                "managed_bookmarks": "",
+                "allowed_urls": "",
+                "whitelist_default_new": "true",
             }
             for k, v in defaults.items():
                 conn.execute(
@@ -239,6 +245,49 @@ def parse_blocked_urls(raw: Any) -> List[str]:
             seen.add(s)
             result.append(s)
     return result
+
+
+def parse_managed_bookmarks(raw: Any) -> List[Dict[str, str]]:
+    """Парсит строки вида 'Название | https://example.com' (или просто 'https://example.com')."""
+    if isinstance(raw, list):
+        lines = [str(x) for x in raw]
+    else:
+        lines = str(raw or "").splitlines()
+    result: List[Dict[str, str]] = []
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if "|" in s:
+            name_part, url_part = s.split("|", 1)
+            name = name_part.strip()
+            url = url_part.strip()
+        else:
+            url = s
+            name = ""
+        if not url:
+            continue
+        if "://" not in url:
+            url = "https://" + url
+        if not name:
+            name = url.split("://", 1)[-1].split("/", 1)[0]
+        result.append({"name": name, "url": url})
+    return result
+
+
+def set_user_whitelist(username: str, enabled: bool) -> Optional[Dict[str, Any]]:
+    now = _utc_now_iso()
+    with _db_lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "UPDATE users SET whitelist_enabled = ?, updated_at = ? WHERE username = ?",
+                (1 if enabled else 0, now, username.strip()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return get_user(username)
 
 
 def update_user_blocked_urls(username: str, urls: List[str]) -> List[str]:
@@ -568,16 +617,21 @@ def create_user(
     cpus: float,
     shm_size: str,
     expires_at: str = "",
+    whitelist_enabled: Optional[bool] = None,
 ) -> Dict[str, Any]:
     now = _utc_now_iso()
+    if whitelist_enabled is None:
+        wl_flag = 1 if get_settings().get("whitelist_default_new", "true") == "true" else 0
+    else:
+        wl_flag = 1 if whitelist_enabled else 0
     with _db_lock:
         conn = get_conn()
         try:
             conn.execute(
                 """
                 INSERT INTO users
-                    (username, full_name, password, start_url, mem_limit, cpus, shm_size, expires_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (username, full_name, password, start_url, mem_limit, cpus, shm_size, expires_at, whitelist_enabled, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     username,
@@ -588,6 +642,7 @@ def create_user(
                     cpus,
                     shm_size,
                     (expires_at or "").strip(),
+                    wl_flag,
                     now,
                     now,
                 ),
