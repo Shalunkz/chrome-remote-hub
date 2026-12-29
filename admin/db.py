@@ -273,6 +273,11 @@ def parse_managed_bookmarks(raw: Any) -> List[Dict[str, str]]:
             continue
         if "://" not in url:
             url = "https://" + url
+        # Канонизация URL как в Chromium GURL (https://host -> https://host/),
+        # иначе MD5-checksum файла Bookmarks при загрузке в Chrome не совпадёт
+        scheme_rest = url.split("://", 1)
+        if len(scheme_rest) == 2 and "/" not in scheme_rest[1] and "?" not in scheme_rest[1] and "#" not in scheme_rest[1]:
+            url = url + "/"
         if not name:
             name = url.split("://", 1)[-1].split("/", 1)[0]
         result.append({"name": name, "url": url})
