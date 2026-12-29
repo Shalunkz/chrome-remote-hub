@@ -19,24 +19,16 @@ clean_chrome_crash_flag() {
 # Даём основному autostart 5 секунд на первый запуск Chrome
 sleep 5
 
-while true; do
-    has_proc=0
-    has_win=0
-    if pgrep -f "/usr/bin/google-chrome|/opt/google/chrome/chrome " >/dev/null 2>&1; then
-        has_proc=1
-    fi
-    if [ -z "${WAYLAND_DISPLAY:-}" ] && command -v xdotool >/dev/null 2>&1; then
-        if DISPLAY="${DISPLAY:-:1}" XAUTHORITY="${XAUTHORITY:-/config/.XDG/Xauthority}" xdotool search --onlyvisible --class google-chrome >/dev/null 2>&1; then
-            has_win=1
-        fi
-    else
-        has_win=$has_proc
-    fi
+is_chrome_running() {
+    ps -eo args | grep -E "(/usr/bin/google-chrome|/opt/google/chrome/chrome) " | grep -v -- "--type=" | grep -v "crashpad" | grep -v grep >/dev/null 2>&1
+}
 
-    if [ "$has_proc" -eq 0 ] || [ "$has_win" -eq 0 ]; then
+while true; do
+    if ! is_chrome_running; then
         clean_chrome_crash_flag
+        rm -f /config/.config/google-chrome/Singleton* 2>/dev/null || true
         DISPLAY="${DISPLAY:-:1}" XAUTHORITY="${XAUTHORITY:-/config/.XDG/Xauthority}" wrapped-chrome --force-device-scale-factor=1 --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI:-} >/dev/null 2>&1 &
-        sleep 5
+        sleep 6
     fi
     sleep 2
 done
