@@ -990,7 +990,13 @@ def api_settings() -> Any:
             updates[k] = val
     new_settings = db.update_settings(updates)
     if any(k in updates for k in ("bookmark_bar_enabled", "managed_bookmarks", "allowed_urls")):
-        _sync_all_policies_now(new_settings, reload_bookmarks=("managed_bookmarks" in updates))
+        need_reload_bm = "managed_bookmarks" in updates
+        threading.Thread(
+            target=_sync_all_policies_now,
+            args=(dict(new_settings), need_reload_bm),
+            daemon=True,
+            name="sync-policies-settings",
+        ).start()
     return jsonify({"ok": True, "settings": new_settings})
 
 
