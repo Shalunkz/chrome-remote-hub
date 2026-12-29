@@ -447,6 +447,7 @@ server {{
             "SELKIES_SCALING_DPI": "96",
             "SELKIES_CURSOR_SIZE": "20",
             "XCURSOR_SIZE": "20",
+            "SELKIES_USE_BROWSER_CURSORS": "false",
         }
         # Если пароль задан — включаем встроенную авторизацию KasmVNC;
         # если пароль пустой — беспарольный вход прямо по ссылке.
