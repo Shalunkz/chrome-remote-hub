@@ -248,7 +248,7 @@ def parse_blocked_urls(raw: Any) -> List[str]:
 
 
 def parse_managed_bookmarks(raw: Any) -> List[Dict[str, str]]:
-    """Парсит строки вида 'Название | https://example.com' (или просто 'https://example.com')."""
+    """Парсит строки вида 'Название, https://example.com' (также поддерживает '|' или просто URL)."""
     if isinstance(raw, list):
         lines = [str(x) for x in raw]
     else:
@@ -258,7 +258,11 @@ def parse_managed_bookmarks(raw: Any) -> List[Dict[str, str]]:
         s = line.strip()
         if not s or s.startswith("#"):
             continue
-        if "|" in s:
+        if "," in s and "://" not in s.split(",", 1)[0]:
+            name_part, url_part = s.split(",", 1)
+            name = name_part.strip()
+            url = url_part.strip()
+        elif "|" in s:
             name_part, url_part = s.split("|", 1)
             name = name_part.strip()
             url = url_part.strip()

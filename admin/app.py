@@ -926,7 +926,7 @@ def api_settings() -> Any:
             updates[k] = val
     new_settings = db.update_settings(updates)
     if any(k in updates for k in ("bookmark_bar_enabled", "managed_bookmarks", "allowed_urls")):
-        _sync_all_policies_now(new_settings)
+        _sync_all_policies_now(new_settings, reload_bookmarks=("managed_bookmarks" in updates))
     return jsonify({"ok": True, "settings": new_settings})
 
 
@@ -1586,7 +1586,10 @@ def api_user_device_bind(username: str) -> Any:
     return jsonify({"ok": True, "user": updated})
 
 
-def _sync_all_policies_now(settings: Optional[Dict[str, str]] = None) -> None:
+def _sync_all_policies_now(
+    settings: Optional[Dict[str, str]] = None,
+    reload_bookmarks: bool = False,
+) -> None:
     st = settings or db.get_settings()
     users = db.list_users()
     dm.sync_all_chrome_policies(
@@ -1596,6 +1599,7 @@ def _sync_all_policies_now(settings: Optional[Dict[str, str]] = None) -> None:
         global_allowed=db.parse_blocked_urls(st.get("allowed_urls", "")),
         bookmark_bar_enabled=st.get("bookmark_bar_enabled", "true") == "true",
         managed_bookmarks=db.parse_managed_bookmarks(st.get("managed_bookmarks", "")),
+        reload_bookmarks=reload_bookmarks,
     )
 
 

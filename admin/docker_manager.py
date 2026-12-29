@@ -6,6 +6,8 @@ import shutil
 import socket
 import sqlite3
 import tempfile
+import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -737,10 +739,9 @@ server {{
             "RestoreOnStartup": 1,
             "BookmarkBarEnabled": bool(bookmark_bar_enabled),
         }
-        if managed_bookmarks:
-            policy["ManagedBookmarks"] = [{"toplevel_name": "Закладки"}] + [
-                {"name": b["name"], "url": b["url"]} for b in managed_bookmarks if b.get("url")
-            ]
+        # Закладки размещаются напрямую на панели закладок (roots.bookmark_bar.children
+        # в файле Default/Bookmarks профиля Chrome), чтобы они отображались кнопками
+        # сразу на панели без вложенной папки ManagedBookmarks.
 
         if whitelist_enabled:
             base_allow = ["127.0.0.1", "localhost", "chrome://*", "chrome-extension://*"]
@@ -787,6 +788,256 @@ server {{
         self.policy_file_path(username).write_text(content, encoding="utf-8")
         return content
 
+    @staticmethod
+    def _chrome_timestamp_now() -> str:
+        """Текущее время в формате Chromium (микросекунды с 1601-01-01 UTC)."""
+        return str(int((time.time() + 11644473600) * 1_000_000))
+
+    @staticmethod
+    def _default_bookmarks_doc(now_ts: str) -> Dict[str, Any]:
+        return {
+            "roots": {
+                "bookmark_bar": {
+                    "children": [],
+                    "date_added": now_ts,
+                    "date_last_used": "0",
+                    "date_modified": now_ts,
+                    "guid": "0bc5d13f-2cba-5d74-951f-3f233fe6c908",
+                    "id": "1",
+                    "name": "Bookmarks bar",
+                    "type": "folder",
+                },
+                "other": {
+                    "children": [],
+                    "date_added": now_ts,
+                    "date_last_used": "0",
+                    "date_modified": "0",
+                    "guid": "82b081ec-3dd3-529c-8475-ab6c344590dd",
+                    "id": "2",
+                    "name": "Other bookmarks",
+                    "type": "folder",
+                },
+                "synced": {
+                    "children": [],
+                    "date_added": now_ts,
+                    "date_last_used": "0",
+                    "date_modified": "0",
+                    "guid": "4cf2e351-0e85-532b-bb37-df045d8f8d0f",
+                    "id": "3",
+                    "name": "Mobile bookmarks",
+                    "type": "folder",
+                },
+            },
+            "version": 1,
+        }
+
+    @staticmethod
+    def _max_bookmark_id(node: Any) -> int:
+        max_id = 3
+        if isinstance(node, dict):
+            try:
+                nid = int(node.get("id", 0))
+                if nid > max_id:
+                    max_id = nid
+            except (TypeError, ValueError):
+                pass
+            for ch in node.get("children") or []:
+                sub = DockerManager._max_bookmark_id(ch)
+                if sub > max_id:
+                    max_id = sub
+        return max_id
+
+    def sync_bookmark_bar_file(
+        self,
+        username: str,
+        bookmarks: List[Dict[str, str]],
+        reload_chrome: bool = False,
+    ) -> bool:
+        """Синхронизирует централизованные закладки напрямую в roots.bookmark_bar.children
+        файла Default/Bookmarks пользователя (кнопками прямо на панели закладок).
+        Сохраняет личные закладки пользователя. Возвращает True, если файл был изменён."""
+        user_dir = self.user_data_dir(username)
+        default_dir = user_dir / ".config" / "google-chrome" / "Default"
+        bm_path = default_dir / "Bookmarks"
+        now_ts = self._chrome_timestamp_now()
+
+        # Узнаём целевого владельца (обычно 1000:1000 = abc в контейнере)
+        uid, gid = 1000, 1000
+        for probe in (bm_path, default_dir, user_dir):
+            if probe.exists():
+                try:
+                    st = probe.stat()
+                    if st.st_uid != 0:
+                        uid, gid = st.st_uid, st.st_gid
+                        break
+                except OSError:
+                    pass
+
+        def _load_doc() -> Dict[str, Any]:
+            if bm_path.exists() and bm_path.is_file():
+                try:
+                    data = json.loads(bm_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict) and isinstance(data.get("roots"), dict):
+                        return data
+                except Exception as exc:
+                    logger.warning("Bookmarks JSON parse error for %s: %s", username, exc)
+            return self._default_bookmarks_doc(now_ts)
+
+        def _build_children(doc: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], bool]:
+            roots = doc.setdefault("roots", {})
+            bar = roots.setdefault("bookmark_bar", self._default_bookmarks_doc(now_ts)["roots"]["bookmark_bar"])
+            existing = list(bar.get("children") or [])
+
+            desired_urls = {b["url"].strip() for b in bookmarks if b.get("url")}
+            # Индекс существующих управляемых закладок (чтобы сохранять их id/guid/date_added)
+            prev_managed_by_url: Dict[str, Dict[str, Any]] = {}
+            personal: List[Dict[str, Any]] = []
+            for item in existing:
+                if not isinstance(item, dict):
+                    continue
+                meta = item.get("meta_info") or {}
+                url_val = str(item.get("url") or "").strip()
+                if meta.get("crh_managed") == "1":
+                    if url_val:
+                        prev_managed_by_url[url_val] = item
+                else:
+                    # Если пользователь сам ранее добавил точно такой же URL — не дублируем
+                    if item.get("type") == "url" and url_val in desired_urls:
+                        continue
+                    personal.append(item)
+
+            next_id = self._max_bookmark_id(roots) + 1
+            new_managed: List[Dict[str, Any]] = []
+            for b in bookmarks:
+                url_val = str(b.get("url") or "").strip()
+                name_val = str(b.get("name") or "").strip() or url_val
+                if not url_val:
+                    continue
+                prev = prev_managed_by_url.get(url_val)
+                if prev:
+                    entry = dict(prev)
+                    entry["name"] = name_val
+                    entry["url"] = url_val
+                    entry["meta_info"] = dict(prev.get("meta_info") or {}, crh_managed="1")
+                else:
+                    entry = {
+                        "date_added": now_ts,
+                        "date_last_used": "0",
+                        "guid": str(uuid.uuid4()),
+                        "id": str(next_id),
+                        "meta_info": {"crh_managed": "1"},
+                        "name": name_val,
+                        "type": "url",
+                        "url": url_val,
+                    }
+                    next_id += 1
+                new_managed.append(entry)
+
+            final_children = new_managed + personal
+            old_sig = [
+                (
+                    str(x.get("name") or ""),
+                    str(x.get("url") or ""),
+                    (x.get("meta_info") or {}).get("crh_managed") == "1",
+                )
+                for x in existing
+                if isinstance(x, dict)
+            ]
+            new_sig = [
+                (
+                    str(x.get("name") or ""),
+                    str(x.get("url") or ""),
+                    (x.get("meta_info") or {}).get("crh_managed") == "1",
+                )
+                for x in final_children
+            ]
+            return final_children, (old_sig != new_sig)
+
+        doc = _load_doc()
+        final_children, changed = _build_children(doc)
+        if not changed and bm_path.exists():
+            return False
+
+        cname = self.container_name(username)
+        is_running = False
+        container_obj = None
+        try:
+            container_obj = self.client.containers.get(cname)
+            is_running = container_obj.status == "running"
+        except NotFound:
+            pass
+        except Exception as exc:
+            logger.warning("Container check failed for bookmarks (%s): %s", username, exc)
+
+        # Если контейнер уже запущен, но reload_chrome=False — не пишем поверх работающего Chrome
+        # (он всё равно перетрёт Bookmarks при выходе, а мы не хотим лишний раз дёргать открытый браузер).
+        if is_running and not reload_chrome:
+            return False
+
+        # Если контейнер запущен и нужно применить закладки прямо сейчас —
+        # приостанавливаем chrome-watchdog (SIGSTOP), мягко закрываем главный процесс Chrome,
+        # записываем Bookmarks без гонки, и отпускаем watchdog (SIGCONT) —
+        # он через 1-2 сек поднимет Chrome с восстановлением вкладок и свежей панелью закладок.
+        watchdog_paused = False
+        try:
+            if is_running and reload_chrome and container_obj is not None:
+                try:
+                    container_obj.exec_run(
+                        [
+                            "sh",
+                            "-c",
+                            "pkill -STOP -f chrome-watchdog.sh 2>/dev/null || true; "
+                            "MAIN_PIDS=$(ps -eo pid,args | grep -E '(/usr/bin/google-chrome|/opt/google/chrome/chrome)( |$)' "
+                            "| grep -v -- '--type=' | grep -v crashpad | grep -v wrapped-chrome | grep -v grep | awk '{print $1}'); "
+                            "if [ -n \"$MAIN_PIDS\" ]; then kill -TERM $MAIN_PIDS 2>/dev/null || true; fi; "
+                            "for i in 1 2 3 4 5 6 7 8 9 10; do "
+                            "  ALIVE=$(ps -eo pid,args | grep -E '(/usr/bin/google-chrome|/opt/google/chrome/chrome)( |$)' "
+                            "  | grep -v -- '--type=' | grep -v crashpad | grep -v wrapped-chrome | grep -v grep | awk '{print $1}'); "
+                            "  [ -z \"$ALIVE\" ] && break; "
+                            "  sleep 0.5; "
+                            "done",
+                        ]
+                    )
+                    watchdog_paused = True
+                    # Перечитываем файл после того, как Chrome сохранил его при выходе
+                    doc = _load_doc()
+                    final_children, _ = _build_children(doc)
+                except Exception as exc:
+                    logger.warning("Graceful Chrome reload for bookmarks failed (%s): %s", username, exc)
+
+            # Создаём каталоги с правильным владельцем, если профиль новый
+            for d in (
+                user_dir,
+                user_dir / ".config",
+                user_dir / ".config" / "google-chrome",
+                default_dir,
+            ):
+                if not d.exists():
+                    d.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.chown(d, uid, gid)
+                    except OSError:
+                        pass
+
+            doc["roots"]["bookmark_bar"]["children"] = final_children
+            doc["roots"]["bookmark_bar"]["date_modified"] = now_ts
+            # Убираем checksum, чтобы Chrome пересчитал его чисто при следующем запуске
+            doc.pop("checksum", None)
+
+            bm_path.write_text(json.dumps(doc, ensure_ascii=False, indent=3) + "\n", encoding="utf-8")
+            try:
+                os.chown(bm_path, uid, gid)
+                os.chmod(bm_path, 0o600)
+            except OSError:
+                pass
+        finally:
+            if watchdog_paused and container_obj is not None:
+                try:
+                    container_obj.exec_run(["sh", "-c", "pkill -CONT -f chrome-watchdog.sh 2>/dev/null || true"])
+                except Exception:
+                    pass
+        return True
+
     def sync_chrome_policy(
         self,
         username: str,
@@ -797,6 +1048,7 @@ server {{
         user_allowed: Optional[List[str]] = None,
         bookmark_bar_enabled: bool = True,
         managed_bookmarks: Optional[List[Dict[str, str]]] = None,
+        reload_bookmarks: bool = False,
     ) -> None:
         content = self.write_chrome_policy_file(
             username=username,
@@ -808,6 +1060,14 @@ server {{
             bookmark_bar_enabled=bookmark_bar_enabled,
             managed_bookmarks=managed_bookmarks,
         )
+        try:
+            self.sync_bookmark_bar_file(
+                username,
+                list(managed_bookmarks or []),
+                reload_chrome=reload_bookmarks,
+            )
+        except Exception as exc:
+            logger.warning("Failed bookmark bar sync for %s: %s", username, exc)
         cname = self.container_name(username)
         try:
             c = self.client.containers.get(cname)
@@ -850,6 +1110,7 @@ server {{
         global_allowed: Optional[List[str]] = None,
         bookmark_bar_enabled: bool = True,
         managed_bookmarks: Optional[List[Dict[str, str]]] = None,
+        reload_bookmarks: bool = False,
     ) -> None:
         for u in users:
             uname = u["username"]
@@ -864,6 +1125,7 @@ server {{
                 user_allowed=u_allowed,
                 bookmark_bar_enabled=bookmark_bar_enabled,
                 managed_bookmarks=managed_bookmarks,
+                reload_bookmarks=reload_bookmarks,
             )
 
     def read_user_history(self, username: str, limit: int = 150) -> List[Dict[str, Any]]:
