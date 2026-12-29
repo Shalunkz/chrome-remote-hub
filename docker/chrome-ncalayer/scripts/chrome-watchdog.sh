@@ -20,10 +20,23 @@ clean_chrome_crash_flag() {
 sleep 5
 
 while true; do
-    if ! pgrep -f "/opt/google/chrome/chrome" >/dev/null 2>&1; then
+    has_proc=0
+    has_win=0
+    if pgrep -f "/usr/bin/google-chrome|/opt/google/chrome/chrome " >/dev/null 2>&1; then
+        has_proc=1
+    fi
+    if [ -z "${WAYLAND_DISPLAY:-}" ] && command -v xdotool >/dev/null 2>&1; then
+        if DISPLAY="${DISPLAY:-:1}" XAUTHORITY="${XAUTHORITY:-/config/.XDG/Xauthority}" xdotool search --onlyvisible --class google-chrome >/dev/null 2>&1; then
+            has_win=1
+        fi
+    else
+        has_win=$has_proc
+    fi
+
+    if [ "$has_proc" -eq 0 ] || [ "$has_win" -eq 0 ]; then
         clean_chrome_crash_flag
-        wrapped-chrome --force-device-scale-factor=1 --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI:-} >/dev/null 2>&1 &
-        sleep 4
+        DISPLAY="${DISPLAY:-:1}" XAUTHORITY="${XAUTHORITY:-/config/.XDG/Xauthority}" wrapped-chrome --force-device-scale-factor=1 --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI:-} >/dev/null 2>&1 &
+        sleep 5
     fi
     sleep 2
 done
