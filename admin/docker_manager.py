@@ -986,7 +986,7 @@ server {{
                         [
                             "sh",
                             "-c",
-                            "pkill -STOP -f chrome-watchdog.sh 2>/dev/null || true; "
+                            "pkill -STOP -f '[c]hrome-watchdog.sh' 2>/dev/null || true; "
                             "MAIN_PIDS=$(ps -eo pid,args | grep -E '(/usr/bin/google-chrome|/opt/google/chrome/chrome)( |$)' "
                             "| grep -v -- '--type=' | grep -v crashpad | grep -v wrapped-chrome | grep -v grep | awk '{print $1}'); "
                             "if [ -n \"$MAIN_PIDS\" ]; then kill -TERM $MAIN_PIDS 2>/dev/null || true; fi; "
@@ -1033,7 +1033,7 @@ server {{
         finally:
             if watchdog_paused and container_obj is not None:
                 try:
-                    container_obj.exec_run(["sh", "-c", "pkill -CONT -f chrome-watchdog.sh 2>/dev/null || true"])
+                    container_obj.exec_run(["sh", "-c", "pkill -CONT -f '[c]hrome-watchdog.sh' 2>/dev/null || true"])
                 except Exception:
                     pass
         return True
