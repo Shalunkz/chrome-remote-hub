@@ -436,7 +436,7 @@ server {{
             "LANGUAGE": "ru_RU.UTF-8",
             "SUBFOLDER": f"/{username}/",
             "TITLE": f"{title} — Chrome + NCALayer",
-            "CHROME_CLI": ("--force-device-scale-factor=1 " + (user.get("start_url") or "").strip()).strip(),
+            "CHROME_CLI": ("--force-device-scale-factor=1 --ignore-certificate-errors " + (user.get("start_url") or "").strip()).strip(),
             # Классический X11 + Openbox вместо Selkies WM:
             # устраняет разворачивание и перекрытие модальных окон NCALayer / «Выберите файл»
             "SELKIES_WAYLAND": "false",

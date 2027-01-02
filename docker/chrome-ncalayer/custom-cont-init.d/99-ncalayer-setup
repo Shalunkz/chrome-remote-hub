@@ -70,7 +70,7 @@ export LANG=ru_RU.UTF-8
 export LANGUAGE=ru_RU.UTF-8
 /usr/local/bin/start-ncalayer.sh &
 /usr/local/bin/chrome-watchdog.sh &
-wrapped-chrome --lang=ru --force-device-scale-factor=1 --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI} &
+wrapped-chrome --lang=ru --force-device-scale-factor=1 --ignore-certificate-errors --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI} &
 EOF
     chmod +x "$file"
 }
