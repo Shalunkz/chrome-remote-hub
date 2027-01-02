@@ -978,7 +978,9 @@ def api_settings() -> Any:
         "managed_bookmarks",
         "allowed_urls",
         "whitelist_default_new",
+        "ignore_cert_errors",
     }
+    prev_settings = db.get_settings()
     updates: Dict[str, str] = {}
     for k in allowed_keys:
         if k in data:
@@ -994,6 +996,14 @@ def api_settings() -> Any:
             args=(dict(new_settings), need_reload_bm),
             daemon=True,
             name="sync-policies-settings",
+        ).start()
+    if "ignore_cert_errors" in updates and updates["ignore_cert_errors"] != prev_settings.get("ignore_cert_errors", "true"):
+        ic_enabled = updates["ignore_cert_errors"] == "true"
+        threading.Thread(
+            target=dm.sync_ignore_cert_errors,
+            args=(db.list_users(), ic_enabled),
+            daemon=True,
+            name="sync-ignore-certs",
         ).start()
     return jsonify({"ok": True, "settings": new_settings})
 

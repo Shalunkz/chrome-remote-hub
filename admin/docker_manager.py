@@ -427,6 +427,12 @@ server {{
         nano_cpus = int(float(user["cpus"]) * 1_000_000_000)
         title = user["full_name"].strip() or f"Браузер ({username})"
 
+        ignore_cert_errors = True
+        try:
+            import db as _db
+            ignore_cert_errors = _db.get_settings().get("ignore_cert_errors", "true") != "false"
+        except Exception:
+            pass
         env = {
             "PUID": "1000",
             "PGID": "1000",
@@ -436,7 +442,8 @@ server {{
             "LANGUAGE": "ru_RU.UTF-8",
             "SUBFOLDER": f"/{username}/",
             "TITLE": f"{title} — Chrome + NCALayer",
-            "CHROME_CLI": ("--force-device-scale-factor=1 --ignore-certificate-errors " + (user.get("start_url") or "").strip()).strip(),
+            "CHROME_CLI": ("--force-device-scale-factor=1 " + (user.get("start_url") or "").strip()).strip(),
+            "IGNORE_CERT_ERRORS": "true" if ignore_cert_errors else "false",
             # Классический X11 + Openbox вместо Selkies WM:
             # устраняет разворачивание и перекрытие модальных окон NCALayer / «Выберите файл»
             "SELKIES_WAYLAND": "false",
@@ -1145,6 +1152,31 @@ server {{
             pass
         except Exception as exc:
             logger.warning("Failed live policy push for %s: %s", username, exc)
+
+    def sync_ignore_cert_errors(self, users: List[Dict[str, Any]], enabled: bool) -> None:
+        """Обновляет флаг игнорирования SSL-сертификатов во всех запущенных контейнерах
+        (/etc/opt/chrome/policies/managed/.ignore_cert_errors) и мягко перезапускает Chrome."""
+        flag_val = "1" if enabled else "0"
+        for u in users:
+            cname = self.container_name(u["username"])
+            try:
+                c = self.client.containers.get(cname)
+                if c.status != "running":
+                    continue
+                c.exec_run(
+                    [
+                        "sh",
+                        "-c",
+                        f"mkdir -p /etc/opt/chrome/policies/managed && printf '%s' '{flag_val}' > /etc/opt/chrome/policies/managed/.ignore_cert_errors; "
+                        "PIDS=$(ps -eo pid,args | grep -E '(/usr/bin/google-chrome|/opt/google/chrome/chrome)( |$)' "
+                        "| grep -v -- '--type=' | grep -v crashpad | grep -v wrapped-chrome | grep -v grep | awk '{print $1}'); "
+                        "[ -n \"$PIDS\" ] && kill -TERM $PIDS 2>/dev/null || true",
+                    ]
+                )
+            except NotFound:
+                pass
+            except Exception as exc:
+                logger.warning("Failed ignore_cert_errors push for %s: %s", u["username"], exc)
 
     def sync_all_chrome_policies(
         self,

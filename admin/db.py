@@ -217,6 +217,7 @@ def init_db() -> None:
                 "managed_bookmarks": "",
                 "allowed_urls": "",
                 "whitelist_default_new": "true",
+                "ignore_cert_errors": "true",
             }
             for k, v in defaults.items():
                 conn.execute(

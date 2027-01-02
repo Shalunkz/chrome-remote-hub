@@ -341,6 +341,13 @@
                     <textarea id="s-allowed-urls" rows="4" placeholder="egov.kz&#10;pki.gov.kz&#10;esf.gov.kz" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.2);color:#f1f5f9;border-radius:10px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;"></textarea>
                 </div>
                 <hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:4px 0;">
+                <div class="form-group checkbox-row">
+                    <label class="checkbox-label">
+                        <input id="s-ignore-cert-errors" type="checkbox" checked>
+                        <span>🔓 Отключить проверку SSL-сертификатов в Chrome (<code>--ignore-certificate-errors</code>)</span>
+                    </label>
+                </div>
+                <hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:4px 0;">
                 <div class="form-group">
                     <label for="s-start-url">Стартовый сайт по умолчанию</label>
                     <input id="s-start-url" type="url" placeholder="https://egov.kz">
@@ -724,6 +731,6 @@
     <div id="toast-container" class="toast-container"></div>
 
     <script>window.CHROME_REMOTE_ROLE = "{{ admin_role }}"; window.CHROME_REMOTE_USER = "{{ admin_user }}"; window.CHROME_REMOTE_PERMS = {{ admin_perms | tojson }};</script>
-    <script src="/admin/static/app.js?v=20261229l"></script>
+    <script src="/admin/static/app.js?v=20270102a"></script>
 </body>
 </html>

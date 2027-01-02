@@ -34,7 +34,13 @@ while true; do
     if ! is_chrome_running; then
         clean_chrome_crash_flag
         rm -f /config/.config/google-chrome/Singleton* 2>/dev/null || true
-        DISPLAY="${DISPLAY:-:1}" XAUTHORITY="${XAUTHORITY:-/config/.XDG/Xauthority}" LANGUAGE="ru_RU.UTF-8" LANG="ru_RU.UTF-8" LC_ALL="ru_RU.UTF-8" wrapped-chrome --lang=ru --force-device-scale-factor=1 --ignore-certificate-errors --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI:-} >/dev/null 2>&1 &
+        CERT_FLAG=""
+        if [ -f /etc/opt/chrome/policies/managed/.ignore_cert_errors ]; then
+            [ "$(cat /etc/opt/chrome/policies/managed/.ignore_cert_errors 2>/dev/null)" = "1" ] && CERT_FLAG="--ignore-certificate-errors"
+        elif [ "${IGNORE_CERT_ERRORS:-true}" = "true" ]; then
+            CERT_FLAG="--ignore-certificate-errors"
+        fi
+        DISPLAY="${DISPLAY:-:1}" XAUTHORITY="${XAUTHORITY:-/config/.XDG/Xauthority}" LANGUAGE="ru_RU.UTF-8" LANG="ru_RU.UTF-8" LC_ALL="ru_RU.UTF-8" wrapped-chrome --lang=ru --force-device-scale-factor=1 ${CERT_FLAG} --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI:-} >/dev/null 2>&1 &
         sleep 6
     fi
     sleep 2

@@ -70,7 +70,13 @@ export LANG=ru_RU.UTF-8
 export LANGUAGE=ru_RU.UTF-8
 /usr/local/bin/start-ncalayer.sh &
 /usr/local/bin/chrome-watchdog.sh &
-wrapped-chrome --lang=ru --force-device-scale-factor=1 --ignore-certificate-errors --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI} &
+CERT_FLAG=""
+if [ -f /etc/opt/chrome/policies/managed/.ignore_cert_errors ]; then
+    [ "$(cat /etc/opt/chrome/policies/managed/.ignore_cert_errors 2>/dev/null)" = "1" ] && CERT_FLAG="--ignore-certificate-errors"
+elif [ "${IGNORE_CERT_ERRORS:-true}" = "true" ]; then
+    CERT_FLAG="--ignore-certificate-errors"
+fi
+wrapped-chrome --lang=ru --force-device-scale-factor=1 ${CERT_FLAG} --disable-session-crashed-bubble --restore-last-session ${CHROME_CLI} &
 EOF
     chmod +x "$file"
 }

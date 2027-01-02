@@ -890,6 +890,7 @@
         if ($("s-managed-bookmarks")) $("s-managed-bookmarks").value = state.settings.managed_bookmarks || "";
         if ($("s-whitelist-default")) $("s-whitelist-default").checked = state.settings.whitelist_default_new !== "false";
         if ($("s-allowed-urls")) $("s-allowed-urls").value = state.settings.allowed_urls || "";
+        if ($("s-ignore-cert-errors")) $("s-ignore-cert-errors").checked = state.settings.ignore_cert_errors !== "false";
         $("s-start-url").value = state.settings.default_start_url || "";
         $("s-mem").value = state.settings.default_mem_limit || "2g";
         $("s-cpus").value = state.settings.default_cpus || "2.0";
@@ -923,6 +924,7 @@
                     managed_bookmarks: $("s-managed-bookmarks") ? $("s-managed-bookmarks").value : "",
                     whitelist_default_new: ($("s-whitelist-default") && $("s-whitelist-default").checked) ? "true" : "false",
                     allowed_urls: $("s-allowed-urls") ? $("s-allowed-urls").value : "",
+                    ignore_cert_errors: ($("s-ignore-cert-errors") && $("s-ignore-cert-errors").checked) ? "true" : "false",
                     default_start_url: $("s-start-url").value.trim(),
                     default_mem_limit: $("s-mem").value.trim(),
                     default_cpus: $("s-cpus").value.trim(),
